@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <TwitchConnector_SettingsCategory>Twitch Connector</TwitchConnector_SettingsCategory>
+  <TwitchConnector_Enabled>Connect to Twitch chat</TwitchConnector_Enabled>
+  <TwitchConnector_Channel>Channel</TwitchConnector_Channel>
+
+  <TwitchConnector_ModeReadOnly>Read-only (no login)</TwitchConnector_ModeReadOnly>
+  <TwitchConnector_ModeReadOnlyTip>Reads chat anonymously. Nothing to log in to, but mods can't post to chat.</TwitchConnector_ModeReadOnlyTip>
+  <TwitchConnector_ModeAuthenticated>Bot account (reads and posts)</TwitchConnector_ModeAuthenticated>
+  <TwitchConnector_ModeAuthenticatedTip>Logs in as a Twitch bot account, so mods can also post to chat.</TwitchConnector_ModeAuthenticatedTip>
+
+  <TwitchConnector_ClientId>Twitch app client ID</TwitchConnector_ClientId>
+  <TwitchConnector_ClientIdHint>Register an app at dev.twitch.tv/console: category Chat Bot, client type Public, OAuth redirect URL http://localhost. Paste its client ID here. Only needed for "Log in with Twitch".</TwitchConnector_ClientIdHint>
+  <TwitchConnector_LoggedInAs>Bot account: {0}</TwitchConnector_LoggedInAs>
+  <TwitchConnector_NotLoggedIn>Bot account: not logged in</TwitchConnector_NotLoggedIn>
+  <TwitchConnector_LogIn>Log in with Twitch</TwitchConnector_LogIn>
+  <TwitchConnector_UseToken>Use a token instead</TwitchConnector_UseToken>
+  <TwitchConnector_LogOut>Log out</TwitchConnector_LogOut>
+  <TwitchConnector_LoggedOut>Logged out.</TwitchConnector_LoggedOut>
+  <TwitchConnector_LoginDone>Logged in as {0}.</TwitchConnector_LoginDone>
+  <TwitchConnector_EnterCode>Go to {0} and enter this code:</TwitchConnector_EnterCode>
+  <TwitchConnector_EnterCodeHint>Make sure you're logged in to Twitch as the bot account in that browser, not your own.</TwitchConnector_EnterCodeHint>
+  <TwitchConnector_OpenPage>Open the page</TwitchConnector_OpenPage>
+  <TwitchConnector_TokenHint>Paste a user access token for the bot account with the chat:read and chat:edit scopes (with or without "oauth:"). Pasted tokens can't be renewed; paste a new one when it expires.</TwitchConnector_TokenHint>
+  <TwitchConnector_UseThisToken>Use this token</TwitchConnector_UseThisToken>
+  <TwitchConnector_Checking>Checking...</TwitchConnector_Checking>
+  <TwitchConnector_TokenInvalid>Twitch says that token is invalid or expired.</TwitchConnector_TokenInvalid>
+  <TwitchConnector_CantReach>Couldn't reach Twitch ({0}).</TwitchConnector_CantReach>
+
+  <TwitchConnector_Status>Connection: {0}</TwitchConnector_Status>
+  <TwitchConnector_LastNotice>Last notice from Twitch: {0}</TwitchConnector_LastNotice>
+  <TwitchConnector_Readout>● Twitch bot: #{0}</TwitchConnector_Readout>
+  <TwitchConnector_ReadoutReadOnly>● Twitch (read-only): #{0}</TwitchConnector_ReadoutReadOnly>
+  <TwitchConnector_ReadoutNoChannel>● Twitch: no channel</TwitchConnector_ReadoutNoChannel>
+  <TwitchConnector_Reconnect>Apply / reconnect</TwitchConnector_Reconnect>
+  <TwitchConnector_SendTest>Send test message</TwitchConnector_SendTest>
+  <TwitchConnector_TestSent>Sent.</TwitchConnector_TestSent>
+  <TwitchConnector_TestQueued>Queued: it'll be sent once the bot is connected.</TwitchConnector_TestQueued>
+  <TwitchConnector_TestNotSent>Not sent: the bot isn't set up (enabled, logged in and a channel set).</TwitchConnector_TestNotSent>
+</LanguageData>

@@ -1,0 +1,12 @@
+<!--
+  Copy this file to RimWorldPath.props (same folder) and set the path below to your RimWorld
+  install's Managed folder. RimWorldPath.props is ignored by git, so each machine keeps its own.
+-->
+<Project>
+  <PropertyGroup>
+    <!-- Windows (Steam library on another drive): -->
+    <RimWorldManaged>G:\SteamLibrary\steamapps\common\RimWorld\RimWorldWin64_Data\Managed</RimWorldManaged>
+    <!-- Linux:   ~/.steam/steam/steamapps/common/RimWorld/RimWorldLinux_Data/Managed -->
+    <!-- macOS:   ~/Library/Application Support/Steam/steamapps/common/RimWorld/RimWorldMac.app/Contents/Resources/Data/Managed -->
+  </PropertyGroup>
+</Project>

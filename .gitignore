@@ -1,0 +1,6 @@
+Source/**/obj/
+Source/**/bin/
+Source/RimWorldPath.props
+*.user
+.vs/
+.idea/

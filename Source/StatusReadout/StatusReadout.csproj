@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Framework, output folder and RimWorld references: ../Directory.Build.props. -->
+  <PropertyGroup>
+    <AssemblyName>Valkrigne.StatusReadout</AssemblyName>
+    <RootNamespace>Valkrigne.StatusReadout</RootNamespace>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+  </PropertyGroup>
+</Project>

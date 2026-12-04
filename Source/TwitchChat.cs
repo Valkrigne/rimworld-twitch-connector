@@ -1,0 +1,652 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using Verse;
+
+namespace TwitchConnector
+{
+    /// <summary>How the connection logs in to Twitch chat.</summary>
+    public enum ConnectionMode
+    {
+        ReadOnly,      // anonymous: reads chat, can't post; no account needed
+        Authenticated, // as a bot account: reads and posts
+    }
+
+    public enum BotState
+    {
+        Off,          // disabled in the settings
+        NotLoggedIn,  // no bot account (or no channel) set up
+        Connecting,
+        Connected,
+        Reconnecting, // lost the connection; retrying by itself
+        LoginExpired, // Twitch rejected the token and it couldn't be refreshed: log in again
+    }
+
+    /// <summary>A chat message from the channel. Tags are Twitch's IRC tags (badges, bits, color, ...).</summary>
+    public class ChatMessage
+    {
+        public string login;
+        public string displayName;
+        public string text;
+        public string color; // "#RRGGBB", or empty
+        public IReadOnlyDictionary<string, string> tags;
+    }
+
+    /// <summary>
+    /// The connection to Twitch chat, set up in Twitch Connector's mod settings, and the API other mods use.
+    /// <code>
+    /// if (TwitchChat.CanSend)
+    ///     TwitchChat.Send("A new colonist has landed!");
+    /// TwitchChat.MessageReceived += msg => Log.Message(msg.displayName + ": " + msg.text);
+    /// var sub = TwitchChat.Subscribe(msg => ..., new ChatFilter { Keywords = new[] { "!join" } });
+    /// sub.Dispose(); // stop
+    /// </code>
+    /// The connection runs on background threads; <see cref="MessageReceived"/> and subscriptions are called on
+    /// the main thread while a game is running.
+    /// </summary>
+    public static class TwitchChat
+    {
+        private const string Host = "irc.chat.twitch.tv";
+        private const int Port = 6697;
+        private const int MaxMessageLength = 500;
+        private const int MaxQueued = 100;
+        private const int MaxIncoming = 500;
+        // Twitch allows a normal (non-moderator) account 20 messages per 30 seconds in a channel.
+        private const int RateLimitCount = 20;
+        private static readonly TimeSpan RateLimitWindow = TimeSpan.FromSeconds(30);
+        // Twitch asks apps to validate tokens at least hourly.
+        private static readonly TimeSpan ValidateEvery = TimeSpan.FromHours(1);
+
+        private static volatile BotState state = BotState.Off;
+        private static volatile string status = "Off";
+
+        public static BotState State => state;
+        public static bool IsConnected => state == BotState.Connected;
+        /// <summary>The mode of the running connection (from the settings).</summary>
+        public static ConnectionMode Mode => mode;
+        private static volatile ConnectionMode mode = ConnectionMode.ReadOnly;
+        /// <summary>True when <see cref="Send"/> can queue messages: Authenticated, enabled, logged in and a channel set.</summary>
+        public static bool CanSend
+        {
+            get
+            {
+                BotState now = state;
+                return mode == ConnectionMode.Authenticated &&
+                    now != BotState.Off && now != BotState.NotLoggedIn && now != BotState.LoginExpired;
+            }
+        }
+        /// <summary>Human-readable connection status, for display.</summary>
+        public static string Status => status;
+        /// <summary>The channel the bot is in (lowercase, no "#"), or null when stopped.</summary>
+        public static volatile string Channel;
+        /// <summary>The bot account's login, once known; null in read-only mode.</summary>
+        public static volatile string BotLogin;
+        /// <summary>The last NOTICE Twitch sent (e.g. why a message was rejected), or null.</summary>
+        public static volatile string LastNotice;
+
+        /// <summary>Every chat message from the channel, raised on the main thread while a game is running.</summary>
+        public static event Action<ChatMessage> MessageReceived;
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> for chat messages that pass <paramref name="filter"/> (all messages if null),
+        /// on the main thread while a game is running. The filter is copied, so changing it later has no effect.
+        /// Dispose the result to stop; that's safe from inside the handler, and more than once.
+        /// </summary>
+        public static ChatSubscription Subscribe(Action<ChatMessage> handler, ChatFilter filter = null)
+        {
+            if (handler == null)
+                throw new ArgumentNullException(nameof(handler));
+            var subscription = new ChatSubscription(handler, filter);
+            lock (subscriptions)
+                subscriptions.Add(subscription);
+            return subscription;
+        }
+
+        internal static void Unsubscribe(ChatSubscription subscription)
+        {
+            lock (subscriptions)
+                subscriptions.Remove(subscription);
+        }
+
+        private static readonly List<ChatSubscription> subscriptions = new List<ChatSubscription>();
+
+        /// <summary>
+        /// Queues a message for the channel. Returns false if it can't be sent (<see cref="CanSend"/> is false:
+        /// read-only mode, disabled, not logged in or login expired) or too many messages are waiting. Messages wait
+        /// while the bot reconnects, and are sent no faster than Twitch allows. Line breaks become spaces; longer than
+        /// 500 characters is cut.
+        /// </summary>
+        public static bool Send(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) || !CanSend || outgoing.Count >= MaxQueued)
+                return false;
+            text = text.Replace("\r", " ").Replace("\n", " ").Trim();
+            if (text.Length > MaxMessageLength)
+                text = text.Substring(0, MaxMessageLength);
+            outgoing.Enqueue(text);
+            return true;
+        }
+
+        // ---- Internals ----
+
+        private static readonly ConcurrentQueue<string> outgoing = new ConcurrentQueue<string>();
+        private static readonly ConcurrentQueue<ChatMessage> incoming = new ConcurrentQueue<ChatMessage>();
+
+        private static volatile Session current;
+
+        /// <summary>
+        /// Tokens the running session refreshed, for the main thread to save (<see cref="TakeRefreshedTokens"/>).
+        /// Kept with their session so a stopped one (e.g. after logging out) can't bring its tokens back.
+        /// </summary>
+        private static volatile Session refreshedBy;
+
+        /// <summary>One connection attempt chain. Its own stop flag means a restart can't revive an old thread.</summary>
+        private class Session
+        {
+            public volatile bool stopped;
+            public volatile TcpClient tcp;
+            public string channel;
+            public string access;
+            public string refresh;
+            public string login;
+            public bool readOnly;
+            public volatile TwitchAuth.Tokens refreshed;
+        }
+
+        /// <summary>Tokens the running session refreshed and nobody saved yet, or null. Main thread.</summary>
+        internal static TwitchAuth.Tokens TakeRefreshedTokens()
+        {
+            Session session = refreshedBy;
+            if (session == null)
+                return null;
+            refreshedBy = null;
+            TwitchAuth.Tokens tokens = session.refreshed;
+            return session == current && !session.stopped ? tokens : null;
+        }
+
+        public static string NormalizeChannel(string channel) =>
+            (channel ?? "").Trim().TrimStart('#').ToLowerInvariant();
+
+        /// <summary>(Re)starts the connection from the settings.</summary>
+        internal static void Start(TwitchConnectorSettings settings)
+        {
+            Stop();
+            mode = settings.mode;
+            string channel = NormalizeChannel(settings.channel);
+            if (!settings.enabled)
+            {
+                SetState(BotState.Off, "Off");
+                return;
+            }
+            if (settings.mode == ConnectionMode.ReadOnly)
+            {
+                if (channel.Length == 0)
+                {
+                    SetState(BotState.NotLoggedIn, "No channel set");
+                    return;
+                }
+                // Twitch lets anonymous "justinfan" logins read chat with any password.
+                StartSession(new Session { channel = channel, readOnly = true, login = "justinfan" + new Random().Next(10000, 99999), access = "SCHMOOPIIE" });
+                BotLogin = null;
+                return;
+            }
+            if (string.IsNullOrEmpty(settings.accessToken))
+            {
+                SetState(BotState.NotLoggedIn, "Not logged in");
+                return;
+            }
+            if (channel.Length == 0)
+            {
+                SetState(BotState.NotLoggedIn, "No channel set");
+                return;
+            }
+            BotLogin = settings.botLogin;
+            StartSession(new Session
+            {
+                channel = channel,
+                access = settings.accessToken,
+                refresh = settings.refreshToken,
+                login = settings.botLogin,
+            });
+        }
+
+        private static void StartSession(Session session)
+        {
+            current = session;
+            Channel = session.channel;
+            new Thread(() => Run(session)) { IsBackground = true, Name = "TwitchConnector" }.Start();
+        }
+
+        internal static void Stop()
+        {
+            Session session = current;
+            current = null;
+            refreshedBy = null;
+            Channel = null;
+            if (session == null)
+                return;
+            session.stopped = true;
+            try { session.tcp?.Close(); } catch { /* closing unblocks the reader; errors don't matter */ }
+            SetState(BotState.Off, "Off");
+        }
+
+        private static void SetState(BotState newState, string newStatus)
+        {
+            state = newState;
+            status = newStatus;
+        }
+
+        /// <summary>Raises <see cref="MessageReceived"/> and matching subscriptions for queued chat messages. Main thread only.</summary>
+        internal static void DispatchIncoming()
+        {
+            List<ChatSubscription> snapshot = null;
+            while (incoming.TryDequeue(out ChatMessage message))
+            {
+                // One broken subscriber mustn't stop the others.
+                Action<ChatMessage> handlers = MessageReceived;
+                if (handlers != null)
+                    foreach (Action<ChatMessage> handler in handlers.GetInvocationList())
+                    {
+                        try { handler(message); }
+                        catch (Exception e) { Log.Error("[Twitch Connector] A MessageReceived handler threw: " + e); }
+                    }
+
+                if (snapshot == null)
+                    lock (subscriptions)
+                        snapshot = new List<ChatSubscription>(subscriptions); // handlers may (un)subscribe
+                foreach (ChatSubscription subscription in snapshot)
+                {
+                    if (subscription.Disposed || !subscription.Matches(message))
+                        continue;
+                    try { subscription.handler(message); }
+                    catch (Exception e) { Log.Error("[Twitch Connector] A chat subscription handler threw: " + e); }
+                }
+            }
+        }
+
+        private static void Run(Session session)
+        {
+            int delayMs = 2000;
+            while (!session.stopped)
+            {
+                // 1. A working token (refreshed if needed), and the bot's login name. Read-only needs none.
+                try
+                {
+                    if (!session.readOnly && !EnsureValidToken(session))
+                    {
+                        ExpireLogin(session);
+                        return;
+                    }
+                }
+                catch (TwitchAuth.AuthException e)
+                {
+                    // e.g. the token lacks the chat scopes: retrying won't help.
+                    if (!session.stopped)
+                        SetState(BotState.LoginExpired, e.Message + " Log in again in the Twitch Connector settings.");
+                    return;
+                }
+                catch (Exception e)
+                {
+                    if (!session.stopped)
+                        SetState(BotState.Reconnecting, "Can't reach Twitch (" + e.Message + "), retrying...");
+                    Wait(session, ref delayMs);
+                    continue;
+                }
+
+                // 2. Chat.
+                bool authFailed = false;
+                try
+                {
+                    authFailed = Connect(session, ref delayMs);
+                }
+                catch (Exception e)
+                {
+                    if (!session.stopped)
+                        SetState(BotState.Reconnecting, "Disconnected (" + e.Message + "), retrying...");
+                }
+                if (session.stopped)
+                    return;
+                if (authFailed && !session.readOnly)
+                {
+                    // Token was rejected mid-way: the next pass validates and refreshes it.
+                    session.access = null;
+                    continue;
+                }
+                if (state != BotState.Reconnecting)
+                    SetState(BotState.Reconnecting, "Disconnected, reconnecting...");
+                Wait(session, ref delayMs);
+            }
+        }
+
+        /// <summary>False when the token is invalid and can't be refreshed.</summary>
+        private static bool EnsureValidToken(Session session)
+        {
+            SetState(BotState.Connecting, "Checking the bot's login...");
+            string login = TwitchAuth.Validate(session.access);
+            if (login == null)
+            {
+                TwitchAuth.Tokens tokens = TwitchAuth.Refresh(session.refresh);
+                if (tokens == null)
+                    return false;
+                // The old refresh token is used up: keep and publish the new pair before anything else can fail.
+                // A refresh keeps the account, so the login so far goes with it.
+                tokens.login = session.login;
+                session.access = tokens.access;
+                session.refresh = tokens.refresh;
+                session.refreshed = tokens;
+                if (!session.stopped)
+                    refreshedBy = session;
+                login = TwitchAuth.Validate(tokens.access);
+                if (login == null)
+                    return false;
+            }
+            session.login = login;
+            BotLogin = login;
+            return true;
+        }
+
+        private static void ExpireLogin(Session session)
+        {
+            if (!session.stopped)
+                SetState(BotState.LoginExpired, "Login expired or was revoked. Log in again in the Twitch Connector settings.");
+        }
+
+        private static void Wait(Session session, ref int delayMs)
+        {
+            for (int waited = 0; waited < delayMs && !session.stopped; waited += 250)
+                Thread.Sleep(250);
+            delayMs = Math.Min(delayMs * 2, 60000);
+        }
+
+        /// <summary>One IRC connection until it drops. Returns true if Twitch rejected the login.</summary>
+        private static bool Connect(Session session, ref int delayMs)
+        {
+            SetState(BotState.Connecting, "Connecting to #" + session.channel + "...");
+            using (var tcp = new TcpClient())
+            {
+                session.tcp = tcp;
+                tcp.Connect(Host, Port);
+                // Twitch pings about every 5 minutes; a longer silence means the connection is dead.
+                tcp.ReceiveTimeout = 6 * 60 * 1000;
+                using (var ssl = new SslStream(tcp.GetStream()))
+                {
+                    ssl.AuthenticateAsClient(Host);
+                    var utf8 = new UTF8Encoding(false);
+                    var reader = new StreamReader(ssl, utf8);
+                    var writer = new StreamWriter(ssl, utf8) { NewLine = "\r\n", AutoFlush = true };
+                    object writeLock = new object();
+                    void Write(string line)
+                    {
+                        lock (writeLock)
+                            writer.WriteLine(line);
+                    }
+
+                    Write("CAP REQ :twitch.tv/tags twitch.tv/commands");
+                    Write("PASS oauth:" + session.access);
+                    Write("NICK " + session.login);
+                    Write("JOIN #" + session.channel);
+
+                    // Sending runs beside the reader: outgoing messages, rate limit and hourly validation.
+                    // Read-only sends nothing and has no token to validate.
+                    var connection = new ConnectionFlag();
+                    if (!session.readOnly)
+                        new Thread(() => SendLoop(session, connection, Write)) { IsBackground = true, Name = "TwitchConnector send" }.Start();
+                    try
+                    {
+                        string line;
+                        while (!session.stopped && (line = reader.ReadLine()) != null)
+                        {
+                            string command = Command(line, out string args);
+                            switch (command)
+                            {
+                                case "PING":
+                                    Write("PONG " + args);
+                                    break;
+                                case "JOIN" when args == "#" + session.channel && PrefixNick(line) == session.login:
+                                    SetState(BotState.Connected, session.readOnly
+                                        ? "Connected (read-only) to #" + session.channel
+                                        : "Connected as " + session.login + " to #" + session.channel);
+                                    delayMs = 2000;
+                                    break;
+                                case "RECONNECT":
+                                    return false; // Twitch maintenance: reconnect
+                                case "NOTICE":
+                                    string notice = Trailing(args);
+                                    if (notice.IndexOf("Login authentication failed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                        notice.IndexOf("Improperly formatted auth", StringComparison.OrdinalIgnoreCase) >= 0)
+                                        return true;
+                                    LastNotice = notice;
+                                    break;
+                                case "PRIVMSG":
+                                    QueueIncoming(line, args);
+                                    break;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        connection.closed = true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private class ConnectionFlag
+        {
+            public volatile bool closed;
+        }
+
+        private static void SendLoop(Session session, ConnectionFlag connection, Action<string> write)
+        {
+            var sent = new Queue<DateTime>();
+            DateTime lastValidated = DateTime.UtcNow;
+            try
+            {
+                while (!session.stopped && !connection.closed)
+                {
+                    DateTime now = DateTime.UtcNow;
+                    while (sent.Count > 0 && now - sent.Peek() > RateLimitWindow)
+                        sent.Dequeue();
+                    if (state == BotState.Connected && sent.Count < RateLimitCount && outgoing.TryDequeue(out string text))
+                    {
+                        write("PRIVMSG #" + session.channel + " :" + text);
+                        sent.Enqueue(now);
+                        continue;
+                    }
+                    if (now - lastValidated > ValidateEvery)
+                    {
+                        lastValidated = now;
+                        // Revoked or expired: drop the connection; the reconnect refreshes or expires the login.
+                        // A network error here just means checking again in an hour.
+                        string login = null;
+                        bool checkedOk = false;
+                        try
+                        {
+                            login = TwitchAuth.Validate(session.access);
+                            checkedOk = true;
+                        }
+                        catch { }
+                        if (checkedOk && login == null)
+                        {
+                            session.access = null;
+                            session.tcp?.Close();
+                            return;
+                        }
+                    }
+                    Thread.Sleep(100);
+                }
+            }
+            catch
+            {
+                // Write failures mean the connection is going down; the reader notices and reconnects.
+            }
+        }
+
+        private static void QueueIncoming(string line, string args)
+        {
+            int space = line.IndexOf(' ');
+            Dictionary<string, string> tags = line.StartsWith("@") && space > 0 ? ParseTags(line.Substring(1, space - 1)) : new Dictionary<string, string>();
+            string login = PrefixNick(line);
+            if (login.Length == 0)
+                return;
+            tags.TryGetValue("display-name", out string displayName);
+            tags.TryGetValue("color", out string color);
+            incoming.Enqueue(new ChatMessage
+            {
+                login = login,
+                displayName = string.IsNullOrEmpty(displayName) ? login : displayName,
+                text = Trailing(args),
+                color = color ?? "",
+                tags = tags,
+            });
+            // Nobody drains the queue outside a game: keep only the newest.
+            while (incoming.Count > MaxIncoming && incoming.TryDequeue(out _)) { }
+        }
+
+        // ---- IRC parsing ----
+
+        /// <summary>The IRC command of a line ("PING", "PRIVMSG", ...), skipping "@tags" and ":prefix"; args is the rest.</summary>
+        private static string Command(string line, out string args)
+        {
+            int i = 0;
+            if (line.StartsWith("@"))
+                i = SkipToken(line, i);
+            if (i < line.Length && line[i] == ':')
+                i = SkipToken(line, i);
+            int end = line.IndexOf(' ', i);
+            if (end < 0)
+            {
+                args = "";
+                return line.Substring(i);
+            }
+            args = line.Substring(end + 1);
+            return line.Substring(i, end - i);
+        }
+
+        private static int SkipToken(string line, int i)
+        {
+            int space = line.IndexOf(' ', i);
+            return space < 0 ? line.Length : space + 1;
+        }
+
+        /// <summary>"text" from "#channel :text".</summary>
+        private static string Trailing(string args)
+        {
+            int colon = args.IndexOf(" :", StringComparison.Ordinal);
+            return colon >= 0 ? args.Substring(colon + 2) : args.StartsWith(":") ? args.Substring(1) : args;
+        }
+
+        /// <summary>"login" from a line's ":login!login@login.tmi.twitch.tv" prefix, or "".</summary>
+        private static string PrefixNick(string line)
+        {
+            int i = line.StartsWith("@") ? SkipToken(line, 0) : 0;
+            if (i >= line.Length || line[i] != ':')
+                return "";
+            int end = line.IndexOf(' ', i);
+            string prefix = end < 0 ? line.Substring(i + 1) : line.Substring(i + 1, end - i - 1);
+            int bang = prefix.IndexOf('!');
+            return bang > 0 ? prefix.Substring(0, bang) : prefix;
+        }
+
+        private static Dictionary<string, string> ParseTags(string raw)
+        {
+            var tags = new Dictionary<string, string>();
+            foreach (string pair in raw.Split(';'))
+            {
+                int eq = pair.IndexOf('=');
+                if (eq > 0)
+                    tags[pair.Substring(0, eq)] = Unescape(pair.Substring(eq + 1));
+            }
+            return tags;
+        }
+
+        /// <summary>IRCv3 tag value unescaping.</summary>
+        private static string Unescape(string value)
+        {
+            if (value.IndexOf('\\') < 0)
+                return value;
+            var sb = new StringBuilder(value.Length);
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (c != '\\' || i + 1 >= value.Length)
+                {
+                    if (c != '\\')
+                        sb.Append(c);
+                    continue;
+                }
+                char next = value[++i];
+                switch (next)
+                {
+                    case ':': sb.Append(';'); break;
+                    case 's': sb.Append(' '); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 'n': sb.Append('\n'); break;
+                    default: sb.Append(next); break;
+                }
+            }
+            return sb.ToString();
+        }
+    }
+
+    /// <summary>
+    /// Which chat messages a <see cref="TwitchChat.Subscribe"/> handler gets. An empty or null list doesn't restrict;
+    /// with both set, a message must contain a keyword AND come from a listed user.
+    /// </summary>
+    public sealed class ChatFilter
+    {
+        /// <summary>The message text contains any of these, ignoring case (also inside longer words).</summary>
+        public IEnumerable<string> Keywords;
+        /// <summary>The chatter's login is one of these, ignoring case; a leading "@" or "#" is ignored.</summary>
+        public IEnumerable<string> Users;
+    }
+
+    /// <summary>A <see cref="TwitchChat.Subscribe"/> handler; dispose to stop it.</summary>
+    public sealed class ChatSubscription : IDisposable
+    {
+        internal readonly Action<ChatMessage> handler;
+        private readonly string[] keywords; // null: any
+        private readonly HashSet<string> users; // null: any
+        private volatile bool disposed;
+
+        internal ChatSubscription(Action<ChatMessage> handler, ChatFilter filter)
+        {
+            this.handler = handler;
+            string[] words = filter?.Keywords?.Where(k => !string.IsNullOrEmpty(k)).ToArray();
+            keywords = words != null && words.Length > 0 ? words : null;
+            var logins = filter?.Users?.Select(u => (u ?? "").Trim().TrimStart('@', '#')).Where(u => u.Length > 0).ToList();
+            users = logins != null && logins.Count > 0 ? new HashSet<string>(logins, StringComparer.OrdinalIgnoreCase) : null;
+        }
+
+        public bool Disposed => disposed;
+
+        internal bool Matches(ChatMessage message)
+        {
+            if (users != null && !users.Contains(message.login))
+                return false;
+            if (keywords == null)
+                return true;
+            if (message.text == null)
+                return false;
+            foreach (string keyword in keywords)
+                if (message.text.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            return false;
+        }
+
+        public void Dispose()
+        {
+            if (disposed)
+                return;
+            disposed = true;
+            TwitchChat.Unsubscribe(this);
+        }
+    }
+}

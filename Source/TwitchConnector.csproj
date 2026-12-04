@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Framework, output folder and RimWorld references: Directory.Build.props. -->
+  <PropertyGroup>
+    <AssemblyName>TwitchConnector</AssemblyName>
+    <RootNamespace>TwitchConnector</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="StatusReadout/**" />
+    <None Remove="StatusReadout/**" />
+    <Reference Include="System.Security" />
+    <Reference Include="UnityEngine.JSONSerializeModule"><HintPath>$(RimWorldManaged)/UnityEngine.JSONSerializeModule.dll</HintPath><Private>false</Private></Reference>
+    <!-- Builds into the same folder, so no copy needed. -->
+    <ProjectReference Include="StatusReadout/StatusReadout.csproj" Private="false" />
+  </ItemGroup>
+</Project>

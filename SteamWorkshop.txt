@@ -1,0 +1,55 @@
+[h1]Twitch Connector[/h1]
+A framework mod: connects RimWorld to your Twitch channel's chat, so other mods can read chat and post to it. On its own it only shows the connection status. The mod talks to Twitch directly: no server, no separate program.
+
+[h2]Two modes[/h2]
+[list]
+[*][b]Read-only:[/b] reads chat anonymously. Nothing to log in to, but mods can't post to chat.
+[*][b]Bot account:[/b] logs in as a Twitch bot account, so mods can also post. Either enter a code at twitch.tv/activate, or paste a user access token with the chat:read and chat:edit scopes.
+[/list]
+
+[h2]Features[/h2]
+[list]
+[*][b]Setup:[/b] in the mod settings, tick Connect, enter your channel and pick a mode.
+[*][b]Status at a glance:[/b] a line under the date (bottom right) is green when connected, yellow while connecting and red when it needs attention. Hover it for the full status.
+[*][b]Test message:[/b] in bot account mode, send one from the settings to check the bot can post.
+[*][b]Reliable:[/b] it reconnects by itself and renews the login when Twitch expires it. It queues messages and sends them no faster than Twitch allows (20 per 30 seconds). If Twitch rejects a message (e.g. followers-only chat), the reason shows in the settings.
+[/list]
+
+[h2]How your Twitch login is stored (bot account mode)[/h2]
+For transparency, here is exactly what the mod keeps and where:
+[list]
+[*][b]What is stored:[/b] the bot account's access token, its refresh token (used to renew the login) and the bot's username.
+[*][b]Where:[/b] in RimWorld's own mod settings file, in the game's Config folder, named [i]Mod_..._TwitchConnectorMod.xml[/i]:
+[list]
+[*][b]Windows:[/b] %USERPROFILE%\AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios\Config
+[*][b]macOS:[/b] ~/Library/Application Support/RimWorld/Config
+[*][b]Linux:[/b] ~/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios/Config
+[/list]
+[*][b]Encrypted:[/b] the tokens are encrypted for your user account before they're saved.
+[list]
+[*][b]Windows:[/b] Windows' own data protection (DPAPI). A copied settings file can't be read on another user account or PC.
+[*][b]macOS and Linux:[/b] the game's runtime keeps the key in your home folder (~/.config/.mono/keypairs), so the settings file alone is no use to anyone.
+[/list]
+If the saved login can't be decrypted (for example the file was copied to another PC), you're simply asked to log in again.
+[*][b]Limits:[/b] no local storage can stop malware already running as you, or another installed mod, from reading the token while the game runs. Only install mods you trust.
+[*][b]What the token can do:[/b] the mod only asks for the chat:read and chat:edit permissions. The token can read and post chat as the bot account, and nothing else: it can't change your account, channel or stream settings.
+[*][b]Where it is sent:[/b] only to Twitch (id.twitch.tv and irc.chat.twitch.tv), over encrypted connections. It is never shown on screen, never written to the log, and never sent anywhere else.
+[*][b]Revoking it:[/b] Log out in the mod settings asks Twitch to revoke the token. You can also disconnect the app at any time in the bot account's Twitch settings, under Connections.
+[/list]
+Use a separate bot account rather than your main account, so the token only ever speaks for the bot.
+
+[h2]For mod authors[/h2]
+Add Twitch Connector as a dependency and use [b]TwitchConnector.TwitchChat[/b]:
+[list]
+[*][b]Send("...")[/b] queues a message for chat; [b]CanSend[/b] says whether it can (not in read-only mode).
+[*][b]MessageReceived[/b] gives you every chat message on the main thread, with the chatter's name, color and Twitch tags.
+[*][b]Subscribe(handler, filter)[/b] gives you only the messages you want: containing keywords, from specific users, or both. Dispose the result to stop.
+[*][b]Mode[/b], [b]IsConnected[/b] and [b]State[/b] say how it's connected.
+[/list]
+
+[h2]Notes[/h2]
+[list]
+[*]Requires [url=https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077]Harmony[/url].
+[*]Supports RimWorld 1.6 and 1.7.
+[*]Safe to add to or remove from existing saves.
+[/list]

@@ -1,0 +1,80 @@
+# Twitch Connector
+
+A RimWorld framework mod that connects the game to your Twitch channel's chat, so other mods can read chat and post to it. No server or separate program: the mod talks to Twitch directly. On its own it does nothing but show the connection status.
+
+## Setup
+
+In **Options → Mod settings → Twitch Connector**, tick **Connect to Twitch chat**, enter your channel name and pick a mode:
+
+- **Read-only (no login)**: joins chat anonymously (a `justinfan` login). Mods can read chat but can't post. Nothing else to set up.
+- **Bot account (reads and posts)**: logs in as a Twitch bot account.
+  1. **Twitch app** (only for "Log in with Twitch"): register an app at [dev.twitch.tv/console](https://dev.twitch.tv/console) with category *Chat Bot*, client type *Public* and OAuth redirect URL `http://localhost`, and paste its client ID into the settings. (If a build ships with a client ID baked in, this field is hidden.)
+  2. Log in, either way:
+     - **Log in with Twitch**: the settings show a code. Open twitch.tv/activate in a browser where you're logged in **as the bot account** and enter it.
+     - **Use a token instead**: paste a user access token for the bot account with the `chat:read` and `chat:edit` scopes. Pasted tokens can't be renewed by the mod; paste a new one when it expires.
+  3. Use **Send test message** to check it can post.
+
+While enabled, a line under the date (bottom right of the map) shows the state at a glance: green when connected, yellow while connecting, red when it needs attention (no channel, not logged in, login expired). Hover it for the full status.
+
+The tokens are saved in RimWorld's mod settings file, encrypted for the current user with `ProtectedData` (Windows' DPAPI; on macOS and Linux, Mono's equivalent with its key in `~/.config/.mono/keypairs`). They are never shown on screen or written to the log. If they can't be decrypted (e.g. a settings file copied from another PC), the mod treats it as logged out. If they can't be encrypted, they aren't saved at all rather than saved in plain text. **Log out** also asks Twitch to revoke the token. Logging in with Twitch also stores a refresh token; the mod renews the login with it when Twitch expires the token. If Twitch won't renew it (or you revoke access), the status says the login expired and you log in again.
+
+Twitch lets a normal account post 20 messages per 30 seconds in a channel; the mod queues messages and sends them no faster than that. If Twitch rejects a message (e.g. followers-only chat), the reason shows as "Last notice from Twitch" in the settings.
+
+## For mod authors
+
+Add Twitch Connector as a dependency (`valkrigne.twitchconnector`, and load after it), reference `TwitchConnector.dll` without copying it, and use `TwitchConnector.TwitchChat`:
+
+```csharp
+using TwitchConnector;
+
+if (TwitchChat.CanSend)
+    TwitchChat.Send("A new colonist has landed!");
+
+// Every message:
+TwitchChat.MessageReceived += msg =>
+    Log.Message(msg.displayName + ": " + msg.text); // msg.tags has Twitch's IRC tags (badges, bits, ...)
+
+// Only some messages: text containing a keyword (any case, also inside words) and/or from given users.
+ChatSubscription sub = TwitchChat.Subscribe(msg => Join(msg.login),
+    new ChatFilter { Keywords = new[] { "!join" }, Users = new[] { "somechatter" } });
+sub.Dispose(); // stop
+```
+
+- `ChatMessage`: `login`, `displayName`, `text`, `color` (`#RRGGBB` or empty), `tags`.
+- `ChatFilter`: `Keywords` (any of them), `Users` (logins, any case, `@` ignored). Empty or null means no restriction; with both set, a message needs a keyword **and** a listed user. It's copied when subscribing.
+- `Subscribe` returns a `ChatSubscription`; `Dispose()` it to stop. Safe from inside the handler, and more than once.
+- `Send(text)` queues a message and returns false if `CanSend` is false (read-only mode, disabled, not logged in, login expired) or 100 messages are already waiting. Messages wait through reconnects. Line breaks become spaces; text is cut at 500 characters.
+- `Mode` (`ReadOnly`, `Authenticated`), `CanSend`, `IsConnected`, `State` (`Off`, `NotLoggedIn`, `Connecting`, `Connected`, `Reconnecting`, `LoginExpired`), `Status`, `Channel`, `BotLogin` (null in read-only mode), `LastNotice`.
+- `MessageReceived` and subscriptions are called on the main thread while a game is running. Outside a game, only the newest 500 messages are kept until then. A handler that throws is logged and doesn't stop the others.
+
+## Status readout (reusable)
+
+The line under the date is drawn by `Valkrigne.StatusReadout.dll` (source in `Source/StatusReadout/`), which has no Twitch code in it. To use it in another mod, ship the DLL in that mod's `Assemblies` folder, reference it, add Harmony as a dependency, and register a line from your `Mod` constructor:
+
+```csharp
+Valkrigne.StatusReadout.StatusReadout.Register("your.packageid",
+    text: () => enabled ? "● My mod: running" : null, // null hides the line
+    color: () => Color.green,
+    tooltip: () => "Full status here");
+```
+
+Several mods can ship the same DLL: they all use whichever copy loads first, and their lines stack in the order they registered. Only add to its API, never change it, so mods built against an older copy keep working.
+
+## Building
+
+Targets .NET Framework 4.7.2 and references RimWorld's own DLLs. Tell the build where your RimWorld `Managed` folder is, in one of these ways:
+
+1. Copy `Source/RimWorldPath.props.example` to `Source/RimWorldPath.props` and set the path in it. That file isn't committed, so each machine keeps its own.
+2. Set the `RIMWORLD_MANAGED` environment variable, or pass `-p:RimWorldManaged=<path>` to `dotnet build`.
+3. Do nothing, if RimWorld is in the default Steam location on Windows, Linux or macOS.
+
+Then run `dotnet build -c Release` from `Source/`. It builds `TwitchConnector.dll` and `Valkrigne.StatusReadout.dll` into `1.6/Assemblies/`, which `loadFolders.xml` loads for both 1.6 and 1.7.
+
+To bake in a client ID, set `TwitchAuth.BakedClientId` in `Source/TwitchAuth.cs`. A public app's client ID isn't a secret.
+
+- Supports RimWorld 1.6 and 1.7
+- Requires [Harmony](https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077)
+
+## License
+
+MIT, see [LICENSE](LICENSE).
