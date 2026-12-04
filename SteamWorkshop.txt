@@ -44,6 +44,7 @@ Add Twitch Connector as a dependency and use [b]TwitchConnector.TwitchChat[/b]:
 [*][b]Send("...")[/b] queues a message for chat; [b]CanSend[/b] says whether it can (not in read-only mode).
 [*][b]MessageReceived[/b] gives you every chat message on the main thread, with the chatter's name, color and Twitch tags.
 [*][b]Subscribe(handler, filter)[/b] gives you only the messages you want: containing keywords, from specific users, or both. Dispose the result to stop.
+[*][b]UserNoticeReceived[/b] gives you subs, gift subs, raids and other Twitch notices, also in read-only mode.
 [*][b]Mode[/b], [b]IsConnected[/b] and [b]State[/b] say how it's connected.
 [/list]
 

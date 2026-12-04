@@ -45,7 +45,9 @@ sub.Dispose(); // stop
 - `Subscribe` returns a `ChatSubscription`; `Dispose()` it to stop. Safe from inside the handler, and more than once.
 - `Send(text)` queues a message and returns false if `CanSend` is false (read-only mode, disabled, not logged in, login expired) or 100 messages are already waiting. Messages wait through reconnects. Line breaks become spaces; text is cut at 500 characters.
 - `Mode` (`ReadOnly`, `Authenticated`), `CanSend`, `IsConnected`, `State` (`Off`, `NotLoggedIn`, `Connecting`, `Connected`, `Reconnecting`, `LoginExpired`), `Status`, `Channel`, `BotLogin` (null in read-only mode), `LastNotice`.
-- `MessageReceived` and subscriptions are called on the main thread while a game is running. Outside a game, only the newest 500 messages are kept until then. A handler that throws is logged and doesn't stop the others.
+- `UserNoticeReceived` gets Twitch's USERNOTICE events (subs, resubs, gift subs, raids, announcements, ...) as `ChatMessage`s: `login`/`displayName`/`color` are the user's, `text` their message (or empty), `tags["msg-id"]` the kind of event and the `msg-param-*` tags its details. Works in read-only mode.
+- `Drops` and `Connects` count unexpected drops of an established connection and joins of the channel; compare with values you saw earlier to tell when it went down and came back.
+- `MessageReceived`, `UserNoticeReceived` and subscriptions are called on the main thread while a game is running, in arrival order. Outside a game, ordinary chat is trimmed to the newest 500 messages; notices and cheers (messages with a `bits` tag) are kept until a game is running. A handler that throws is logged and doesn't stop the others.
 
 ## Status readout (reusable)
 

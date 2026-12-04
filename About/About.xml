@@ -36,7 +36,7 @@ HOW YOUR LOGIN IS STORED (bot account mode)
 - Use a separate bot account, not your main account.
 
 FOR MOD AUTHORS
-Add Twitch Connector as a dependency and use TwitchConnector.TwitchChat: Send("...") to post (CanSend says whether it can), MessageReceived for every chat message, or Subscribe(handler, new ChatFilter { Keywords = ..., Users = ... }) for just the messages you want. Handlers run on the main thread.
+Add Twitch Connector as a dependency and use TwitchConnector.TwitchChat: Send("...") to post (CanSend says whether it can), MessageReceived for every chat message, or Subscribe(handler, new ChatFilter { Keywords = ..., Users = ... }) for just the messages you want. UserNoticeReceived gives you subs, gift subs, raids and other Twitch notices. Handlers run on the main thread.
 
 Requires Harmony.</description>
 </ModMetaData>
