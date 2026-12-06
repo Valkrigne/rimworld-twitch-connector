@@ -27,8 +27,8 @@ namespace TwitchConnector
         {
             Settings = GetSettings<TwitchConnectorSettings>();
             ApplyConnection();
-            new HarmonyLib.Harmony("valkrigne.twitchconnector").PatchAll(); // Patch_Root_Update
             TwitchStatusReadout.Register();
+            LongEventHandler.ExecuteWhenFinished(TwitchConnectorUpdater.Create); // main thread, once loading is done
         }
 
         public override string SettingsCategory() => "TwitchConnector_SettingsCategory".Translate();
@@ -52,7 +52,7 @@ namespace TwitchConnector
 
         /// <summary>
         /// Saves tokens the connection refreshed by itself, right away: Twitch refresh tokens are single-use, so
-        /// quitting before saving would mean logging in again. Main thread, every frame (<see cref="Patch_Root_Update"/>).
+        /// quitting before saving would mean logging in again. Main thread, every frame (<see cref="TwitchConnectorUpdater"/>).
         /// </summary>
         internal static void SaveRefreshedTokens()
         {
@@ -123,6 +123,7 @@ namespace TwitchConnector
 
             list.GapLine();
             list.Label("TwitchConnector_Status".Translate(TwitchChat.Status));
+            Hint(list, "TwitchConnector_MessageCounts".Translate(TwitchChat.ReceivedCount, TwitchChat.DeliveredCount));
             if (!TwitchChat.LastNotice.NullOrEmpty())
                 Hint(list, "TwitchConnector_LastNotice".Translate(TwitchChat.LastNotice));
             if (list.ButtonText("TwitchConnector_Reconnect".Translate()))
@@ -276,16 +277,30 @@ namespace TwitchConnector
 
     /// <summary>
     /// Runs every frame on the main thread, at the main menu too: saves refreshed tokens at once, and during a game
-    /// hands chat messages to <see cref="TwitchChat.MessageReceived"/> and subscriptions.
+    /// hands chat messages to <see cref="TwitchChat.MessageReceived"/> and subscriptions. A Unity object of its own
+    /// rather than a patch on the game's update, so nothing in the game can skip it.
     /// </summary>
-    [HarmonyLib.HarmonyPatch(typeof(Root), nameof(Root.Update))]
-    public static class Patch_Root_Update
+    internal sealed class TwitchConnectorUpdater : MonoBehaviour
     {
-        public static void Postfix()
+        internal static void Create()
         {
-            TwitchConnectorMod.SaveRefreshedTokens();
-            if (Current.ProgramState == ProgramState.Playing)
-                TwitchChat.DispatchIncoming();
+            var host = new GameObject("TwitchConnector");
+            DontDestroyOnLoad(host); // survives scene changes (main menu <-> game)
+            host.AddComponent<TwitchConnectorUpdater>();
+        }
+
+        private void Update()
+        {
+            try
+            {
+                TwitchConnectorMod.SaveRefreshedTokens();
+                if (Current.ProgramState == ProgramState.Playing)
+                    TwitchChat.DispatchIncoming();
+            }
+            catch (System.Exception e)
+            {
+                Log.ErrorOnce("[Twitch Connector] Update failed: " + e, 0x5D1C0A7);
+            }
         }
     }
 }

@@ -112,6 +112,11 @@ namespace TwitchConnector
         public static int Connects => connects;
         private static volatile int drops, connects;
 
+        // For the settings: chat lines read from Twitch, and handed to mods (during a game).
+        internal static int ReceivedCount => received;
+        internal static int DeliveredCount => delivered;
+        private static int received, delivered;
+
         /// <summary>
         /// Calls <paramref name="handler"/> for chat messages that pass <paramref name="filter"/> (all messages if null),
         /// on the main thread while a game is running. The filter is copied, so changing it later has no effect.
@@ -287,6 +292,7 @@ namespace TwitchConnector
                     incoming.RemoveFirst();
                 }
                 ChatMessage message = next.message;
+                delivered++;
                 if (next.notice)
                 {
                     Raise(UserNoticeReceived, message, "UserNoticeReceived");
@@ -567,6 +573,7 @@ namespace TwitchConnector
                 color = color ?? "",
                 tags = tags,
             };
+            Interlocked.Increment(ref received);
             lock (incoming)
             {
                 incoming.AddLast(new Incoming { message = message, notice = notice });

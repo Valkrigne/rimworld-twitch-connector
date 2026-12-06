@@ -28,6 +28,7 @@
   <TwitchConnector_CantReach>Couldn't reach Twitch ({0}).</TwitchConnector_CantReach>
 
   <TwitchConnector_Status>Connection: {0}</TwitchConnector_Status>
+  <TwitchConnector_MessageCounts>Chat messages received: {0}, handed to mods: {1} (only during a game)</TwitchConnector_MessageCounts>
   <TwitchConnector_LastNotice>Last notice from Twitch: {0}</TwitchConnector_LastNotice>
   <TwitchConnector_Readout>● Twitch bot: #{0}</TwitchConnector_Readout>
   <TwitchConnector_ReadoutReadOnly>● Twitch (read-only): #{0}</TwitchConnector_ReadoutReadOnly>
