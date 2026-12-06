@@ -36,6 +36,20 @@ namespace TwitchConnector
         public string text;
         public string color; // "#RRGGBB", or empty
         public IReadOnlyDictionary<string, string> tags;
+
+        /// <summary>Whether the chatter shows this badge, e.g. "moderator", "subscriber" or "bot-badge" (a verified bot).</summary>
+        public bool HasBadge(string badge)
+        {
+            if (tags == null || !tags.TryGetValue("badges", out string badges) || string.IsNullOrEmpty(badges))
+                return false;
+            foreach (string entry in badges.Split(',')) // "name/version,name/version"
+            {
+                int slash = entry.IndexOf('/');
+                if (string.Equals(slash < 0 ? entry : entry.Substring(0, slash), badge, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
     }
 
     /// <summary>
@@ -688,6 +702,7 @@ namespace TwitchConnector
     /// <summary>
     /// Which chat messages a <see cref="TwitchChat.Subscribe"/> handler gets. An empty or null list doesn't restrict;
     /// with both set, a message must contain a keyword AND come from a listed user.
+    /// <see cref="IgnoreBots"/> (on by default, also with no filter) leaves out chatters with Twitch's bot badge whatever the lists say.
     /// </summary>
     public sealed class ChatFilter
     {
@@ -695,6 +710,8 @@ namespace TwitchConnector
         public IEnumerable<string> Keywords;
         /// <summary>The chatter's login is one of these, ignoring case; a leading "@" or "#" is ignored.</summary>
         public IEnumerable<string> Users;
+        /// <summary>Leave out messages from chatters with Twitch's bot badge ("bot-badge", shown for verified bots). On by default.</summary>
+        public bool IgnoreBots = true;
     }
 
     /// <summary>A <see cref="TwitchChat.Subscribe"/> handler; dispose to stop it.</summary>
@@ -703,6 +720,7 @@ namespace TwitchConnector
         internal readonly Action<ChatMessage> handler;
         private readonly string[] keywords; // null: any
         private readonly HashSet<string> users; // null: any
+        private readonly bool ignoreBots;
         private volatile bool disposed;
 
         internal ChatSubscription(Action<ChatMessage> handler, ChatFilter filter)
@@ -712,6 +730,7 @@ namespace TwitchConnector
             keywords = words != null && words.Length > 0 ? words : null;
             var logins = filter?.Users?.Select(u => (u ?? "").Trim().TrimStart('@', '#')).Where(u => u.Length > 0).ToList();
             users = logins != null && logins.Count > 0 ? new HashSet<string>(logins, StringComparer.OrdinalIgnoreCase) : null;
+            ignoreBots = filter?.IgnoreBots ?? true;
         }
 
         public bool Disposed => disposed;
@@ -719,6 +738,8 @@ namespace TwitchConnector
         internal bool Matches(ChatMessage message)
         {
             if (users != null && !users.Contains(message.login))
+                return false;
+            if (ignoreBots && message.HasBadge("bot-badge"))
                 return false;
             if (keywords == null)
                 return true;

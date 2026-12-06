@@ -41,7 +41,8 @@ sub.Dispose(); // stop
 ```
 
 - `ChatMessage`: `login`, `displayName`, `text`, `color` (`#RRGGBB` or empty), `tags`.
-- `ChatFilter`: `Keywords` (any of them), `Users` (logins, any case, `@` ignored). Empty or null means no restriction; with both set, a message needs a keyword **and** a listed user. It's copied when subscribing.
+- `ChatMessage.HasBadge("bot-badge")` (or `"moderator"`, `"subscriber"`, ...): whether the chatter shows that badge, for `MessageReceived` handlers.
+- `ChatFilter`: `Keywords` (any of them), `Users` (logins, any case, `@` ignored). Empty or null means no restriction; with both set, a message needs a keyword **and** a listed user. Chatters with Twitch's bot badge (verified bots) are left out by default, also with no filter; set `IgnoreBots = false` to get them. It's copied when subscribing.
 - `Subscribe` returns a `ChatSubscription`; `Dispose()` it to stop. Safe from inside the handler, and more than once.
 - `Send(text)` queues a message and returns false if `CanSend` is false (read-only mode, disabled, not logged in, login expired) or 100 messages are already waiting. Messages wait through reconnects. Line breaks become spaces; text is cut at 500 characters.
 - `Mode` (`ReadOnly`, `Authenticated`), `CanSend`, `IsConnected`, `State` (`Off`, `NotLoggedIn`, `Connecting`, `Connected`, `Reconnecting`, `LoginExpired`), `Status`, `Channel`, `BotLogin` (null in read-only mode), `LastNotice`.
