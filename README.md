@@ -41,6 +41,7 @@ sub.Dispose(); // stop
 ```
 
 - `ChatMessage`: `login`, `displayName`, `text`, `color` (`#RRGGBB` or empty), `tags`.
+- `ChatMessage` roles: `IsBroadcaster`, `IsModerator`, `IsVip`, `IsSubscriber` (founders too), `SubMonths` (0 if not subscribed), `SubTier` (0 if not subscribed, else 1–3: a best guess from the subscriber badge; Prime and founders count as 1; the exact tier only comes with sub events, in `msg-param-sub-plan`). They also work on `UserNoticeReceived` events.
 - `ChatMessage.HasBadge("bot-badge")` (or `"moderator"`, `"subscriber"`, ...): whether the chatter shows that badge, for `MessageReceived` handlers.
 - `ChatFilter`: `Keywords` (any of them), `Users` (logins, any case, `@` ignored). Empty or null means no restriction; with both set, a message needs a keyword **and** a listed user. Chatters with Twitch's bot badge (verified bots) are left out by default, also with no filter; set `IgnoreBots = false` to get them. It's copied when subscribing.
 - `Subscribe` returns a `ChatSubscription`; `Dispose()` it to stop. Safe from inside the handler, and more than once.

@@ -38,17 +38,54 @@ namespace TwitchConnector
         public IReadOnlyDictionary<string, string> tags;
 
         /// <summary>Whether the chatter shows this badge, e.g. "moderator", "subscriber" or "bot-badge" (a verified bot).</summary>
-        public bool HasBadge(string badge)
+        public bool HasBadge(string badge) => BadgeVersion("badges", badge) != null;
+
+        /// <summary>The channel's broadcaster.</summary>
+        public bool IsBroadcaster => HasBadge("broadcaster");
+
+        /// <summary>A moderator of the channel (not the broadcaster, unless they're also given the badge).</summary>
+        public bool IsModerator => Tag("mod") == "1" || HasBadge("moderator");
+
+        public bool IsVip => Tag("vip") == "1" || HasBadge("vip");
+
+        /// <summary>Subscribed to the channel, including founders (whose founder badge replaces the subscriber badge).</summary>
+        public bool IsSubscriber => Tag("subscriber") == "1" || HasBadge("subscriber") || HasBadge("founder");
+
+        /// <summary>How many months they've been subscribed (from the badge-info tag), or 0.</summary>
+        public int SubMonths =>
+            int.TryParse(BadgeVersion("badge-info", "subscriber") ?? BadgeVersion("badge-info", "founder"), out int months) ? months : 0;
+
+        /// <summary>
+        /// Best guess at the sub tier: 0 when not subscribed, else 1, 2 or 3. Read from the subscriber badge's version
+        /// (2xxx is Tier 2, 3xxx is Tier 3), which Twitch doesn't document. Prime counts as 1, and so does a founder,
+        /// whose badge doesn't tell. For the exact tier, use a sub event's msg-param-sub-plan (UserNoticeReceived).
+        /// </summary>
+        public int SubTier
         {
-            if (tags == null || !tags.TryGetValue("badges", out string badges) || string.IsNullOrEmpty(badges))
-                return false;
-            foreach (string entry in badges.Split(',')) // "name/version,name/version"
+            get
+            {
+                if (!IsSubscriber)
+                    return 0;
+                int.TryParse(BadgeVersion("badges", "subscriber"), out int version);
+                return version >= 3000 ? 3 : version >= 2000 ? 2 : 1;
+            }
+        }
+
+        private string Tag(string key) => tags != null && tags.TryGetValue(key, out string value) ? value : null;
+
+        /// <summary>The version of a badge in a "name/version,name/version" tag (badges, badge-info), or null if it's not there.</summary>
+        private string BadgeVersion(string tag, string badge)
+        {
+            string list = Tag(tag);
+            if (string.IsNullOrEmpty(list))
+                return null;
+            foreach (string entry in list.Split(','))
             {
                 int slash = entry.IndexOf('/');
                 if (string.Equals(slash < 0 ? entry : entry.Substring(0, slash), badge, StringComparison.OrdinalIgnoreCase))
-                    return true;
+                    return slash < 0 ? "" : entry.Substring(slash + 1);
             }
-            return false;
+            return null;
         }
     }
 
