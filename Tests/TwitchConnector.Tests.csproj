@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Unit tests for the connector's game-independent logic. Run from the repo root: dotnet test Tests
+    The mod targets .NET Framework 4.7.2 (RimWorld's Mono); these run on modern .NET and load RimWorld's DLLs only
+    for plain types. The real connection to Twitch isn't tested here: chat goes in through the queue that the
+    connection fills. Delivery inside a running game is covered by the in-game suite in ../Pickle.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <Nullable>disable</Nullable>
+    <RootNamespace>TwitchConnector.Tests</RootNamespace>
+    <ModAssemblies>$(MSBuildThisFileDirectory)../1.6/Assemblies</ModAssemblies>
+  </PropertyGroup>
+
+  <!-- The same RimWorld path as the mod (Source/RimWorldPath.props, or the RIMWORLD_MANAGED environment variable). -->
+  <Import Project="../Source/RimWorldPath.props" Condition="Exists('../Source/RimWorldPath.props')" />
+  <PropertyGroup>
+    <RimWorldManaged Condition="'$(RimWorldManaged)' == ''">$(RIMWORLD_MANAGED)</RimWorldManaged>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Builds the mod first (it targets net472, so only for build order, not as a project reference). Always
+         Release: it builds into 1.6/Assemblies, the DLL the mod ships. -->
+    <ProjectReference Include="../Source/TwitchConnector.csproj" ReferenceOutputAssembly="false"
+                      SkipGetTargetFrameworkProperties="true" SetTargetFramework="TargetFramework=net472"
+                      AdditionalProperties="Configuration=Release" />
+    <Reference Include="TwitchConnector"><HintPath>$(ModAssemblies)/TwitchConnector.dll</HintPath></Reference>
+    <Reference Include="Assembly-CSharp"><HintPath>$(RimWorldManaged)/Assembly-CSharp.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(RimWorldManaged)/UnityEngine.CoreModule.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

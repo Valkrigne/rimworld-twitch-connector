@@ -4,3 +4,6 @@ Source/RimWorldPath.props
 *.user
 .vs/
 .idea/
+Tests/bin/
+Tests/obj/
+Pickle/Assemblies/

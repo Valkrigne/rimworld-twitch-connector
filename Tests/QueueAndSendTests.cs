@@ -1,0 +1,219 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Xunit;
+
+namespace TwitchConnector.Tests
+{
+    /// <summary>
+    /// The queue between the connection and the game, and sending. Uses TwitchChat's static state, so these run one
+    /// at a time; each starts from an empty queue and a stopped connection.
+    /// </summary>
+    [Collection("TwitchChat")]
+    public class QueueAndSendTests : IDisposable
+    {
+        private readonly List<string> received = new List<string>();
+        private readonly List<IDisposable> cleanup = new List<IDisposable>();
+
+        public QueueAndSendTests()
+        {
+            TwitchChat.BeginSimulation("chan", "bot"); // empties the queue
+            TwitchChat.Stop();
+            TwitchChat.MessageReceived += OnMessage;
+            TwitchChat.UserNoticeReceived += OnNotice;
+        }
+
+        public void Dispose()
+        {
+            TwitchChat.MessageReceived -= OnMessage;
+            TwitchChat.UserNoticeReceived -= OnNotice;
+            foreach (IDisposable item in cleanup)
+                item.Dispose();
+            TwitchChat.Stop();
+            TwitchChat.DispatchIncoming(); // nothing left for the next test
+        }
+
+        private void OnMessage(ChatMessage m) => received.Add("chat:" + m.text);
+        private void OnNotice(ChatMessage m) => received.Add("notice:" + m.text);
+
+        private static ChatMessage Chat(string text, string login = "alice", string bits = null)
+        {
+            var tags = new Dictionary<string, string>();
+            if (bits != null)
+                tags["bits"] = bits;
+            return new ChatMessage { login = login, displayName = login, text = text, color = "", tags = tags };
+        }
+
+        private ChatSubscription Subscribe(Action<ChatMessage> handler, ChatFilter filter = null)
+        {
+            ChatSubscription subscription = TwitchChat.Subscribe(handler, filter);
+            cleanup.Add(subscription);
+            return subscription;
+        }
+
+        // ---- Delivery ----
+
+        [Fact]
+        public void ChatAndNotices_AreDeliveredInOrder_ToTheirEvents()
+        {
+            TwitchChat.Enqueue(Chat("one"), notice: false);
+            TwitchChat.Enqueue(Chat("sub"), notice: true);
+            TwitchChat.Enqueue(Chat("two"), notice: false);
+            Assert.Empty(received); // nothing until the main thread dispatches
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(new[] { "chat:one", "notice:sub", "chat:two" }, received);
+        }
+
+        [Fact]
+        public void Subscriptions_GetChatButNotNotices()
+        {
+            var got = new List<string>();
+            Subscribe(m => got.Add(m.text));
+            TwitchChat.Enqueue(Chat("hello"), notice: false);
+            TwitchChat.Enqueue(Chat("a sub"), notice: true);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(new[] { "hello" }, got);
+        }
+
+        [Fact]
+        public void Subscriptions_GetOnlyWhatTheirFilterMatches()
+        {
+            var got = new List<string>();
+            Subscribe(m => got.Add(m.text), new ChatFilter { Keywords = new[] { "!join" } });
+            TwitchChat.Enqueue(Chat("hi"), notice: false);
+            TwitchChat.Enqueue(Chat("!join"), notice: false);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(new[] { "!join" }, got);
+        }
+
+        [Fact]
+        public void Dispose_StopsASubscription_EvenFromItsOwnHandler()
+        {
+            var got = new List<string>();
+            ChatSubscription subscription = null;
+            subscription = Subscribe(m => { got.Add(m.text); subscription.Dispose(); });
+            TwitchChat.Enqueue(Chat("first"), notice: false);
+            TwitchChat.Enqueue(Chat("second"), notice: false);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(new[] { "first" }, got);
+            Assert.True(subscription.Disposed);
+            subscription.Dispose(); // more than once is fine
+        }
+
+        [Fact]
+        public void SubscribingFromAHandler_TakesEffectAfterwards()
+        {
+            var late = new List<string>();
+            bool added = false;
+            Subscribe(m =>
+            {
+                if (!added)
+                {
+                    added = true;
+                    Subscribe(x => late.Add(x.text));
+                }
+            });
+            TwitchChat.Enqueue(Chat("first"), notice: false);
+            TwitchChat.DispatchIncoming();
+            TwitchChat.Enqueue(Chat("second"), notice: false);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(new[] { "second" }, late);
+        }
+
+        [Fact]
+        public void Subscribe_NeedsAHandler() => Assert.Throws<ArgumentNullException>(() => TwitchChat.Subscribe(null));
+
+        // ---- Waiting outside a game ----
+
+        [Fact]
+        public void OverflowingQueue_DropsTheOldestChat()
+        {
+            for (int i = 0; i < 600; i++)
+                TwitchChat.Enqueue(Chat("m" + i), notice: false);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(500, received.Count);
+            Assert.Equal("chat:m100", received[0]);
+            Assert.Equal("chat:m599", received.Last());
+        }
+
+        [Fact]
+        public void OverflowingQueue_KeepsNoticesAndCheers()
+        {
+            TwitchChat.Enqueue(Chat("sub"), notice: true);
+            TwitchChat.Enqueue(Chat("Cheer100", bits: "100"), notice: false);
+            for (int i = 0; i < 600; i++)
+                TwitchChat.Enqueue(Chat("m" + i), notice: false);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(500, received.Count);
+            Assert.Equal(new[] { "notice:sub", "chat:Cheer100", "chat:m102" }, received.Take(3));
+        }
+
+        // ---- Sending ----
+
+        [Fact]
+        public void Stopped_CantSend()
+        {
+            Assert.False(TwitchChat.CanSend);
+            Assert.False(TwitchChat.Send("hello"));
+        }
+
+        [Fact]
+        public void Simulated_SendsAndKeepsWhatWasSent()
+        {
+            TwitchChat.BeginSimulation("#SomeChannel", "TheBot");
+            Assert.True(TwitchChat.CanSend);
+            Assert.True(TwitchChat.IsConnected);
+            Assert.Equal("somechannel", TwitchChat.Channel);
+            Assert.Equal("thebot", TwitchChat.BotLogin);
+            Assert.True(TwitchChat.Send("hello"));
+            Assert.Equal(new[] { "hello" }, TwitchChat.simulatedSent);
+        }
+
+        [Fact]
+        public void Send_PutsLineBreaksOnOneLine()
+        {
+            TwitchChat.BeginSimulation("chan", "bot");
+            TwitchChat.Send("  one\r\ntwo\nthree  ");
+            Assert.Equal("one  two three", TwitchChat.simulatedSent.Single());
+        }
+
+        [Fact]
+        public void Send_CutsLongMessagesAt500()
+        {
+            TwitchChat.BeginSimulation("chan", "bot");
+            TwitchChat.Send(new string('x', 600));
+            Assert.Equal(500, TwitchChat.simulatedSent.Single().Length);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("   ")]
+        public void Send_RefusesBlankMessages(string text)
+        {
+            TwitchChat.BeginSimulation("chan", "bot");
+            Assert.False(TwitchChat.Send(text));
+            Assert.Empty(TwitchChat.simulatedSent);
+        }
+
+        [Fact]
+        public void Stop_EndsTheSimulation()
+        {
+            TwitchChat.BeginSimulation("chan", "bot");
+            TwitchChat.Stop();
+            Assert.Null(TwitchChat.simulatedSent);
+            Assert.Equal(BotState.Off, TwitchChat.State);
+            Assert.False(TwitchChat.CanSend);
+            Assert.Null(TwitchChat.Channel);
+        }
+
+        [Fact]
+        public void BeginSimulation_DropsChatAlreadyWaiting()
+        {
+            TwitchChat.Enqueue(Chat("from the real channel"), notice: false);
+            TwitchChat.BeginSimulation("chan", "bot");
+            TwitchChat.DispatchIncoming();
+            Assert.Empty(received);
+        }
+    }
+}

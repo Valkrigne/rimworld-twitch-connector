@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Pickle step definitions for the in-game test suite (../../Pickle/Features). Builds into ../../Pickle/Assemblies,
+    which only the Pickle mod loads: TwitchConnector.dll never references Pickle.
+    Framework and RimWorld references: ../Directory.Build.props. Build: dotnet build Source/Steps -c Release
+  -->
+  <PropertyGroup>
+    <AssemblyName>TwitchConnector.Steps</AssemblyName>
+    <RootNamespace>TwitchConnector.Steps</RootNamespace>
+    <OutputPath>$(MSBuildThisFileDirectory)../../Pickle/Assemblies/</OutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Compile-time stubs; the Pickle mod supplies the real assemblies at run time. Keep the major version in step with the installed Pickle. -->
+    <PackageReference Include="RimWorks.Pickle.Ref" Version="7.*" ExcludeAssets="runtime" PrivateAssets="all" />
+    <!-- Loaded by the game before Pickle loads this assembly, so it binds by name and isn't copied. -->
+    <ProjectReference Include="../TwitchConnector.csproj" Private="false" />
+  </ItemGroup>
+</Project>

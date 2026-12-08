@@ -43,7 +43,7 @@ sub.Dispose(); // stop
 - `ChatMessage`: `login`, `displayName`, `text`, `color` (`#RRGGBB` or empty), `tags`.
 - `ChatMessage` roles: `IsBroadcaster`, `IsModerator`, `IsVip`, `IsSubscriber` (founders too), `SubMonths` (0 if not subscribed), `SubTier` (0 if not subscribed, else 1–3: a best guess from the subscriber badge; Prime and founders count as 1; the exact tier only comes with sub events, in `msg-param-sub-plan`). They also work on `UserNoticeReceived` events.
 - `ChatMessage.HasBadge("bot-badge")` (or `"moderator"`, `"subscriber"`, ...): whether the chatter shows that badge, for `MessageReceived` handlers.
-- `ChatFilter`: `Keywords` (any of them), `Users` (logins, any case, `@` ignored). Empty or null means no restriction; with both set, a message needs a keyword **and** a listed user. Chatters with Twitch's bot badge (verified bots) are left out by default, also with no filter; set `IgnoreBots = false` to get them. It's copied when subscribing.
+- `ChatFilter`: `Keywords` (any of them), `Users` (logins, any case, `@` ignored). Empty or null means no restriction; with both set, a message needs a keyword **and** a listed user. Bot accounts (`ChatMessage.IsBot`: Twitch's Chat Bot badge, `bot-badge`, as Nightbot shows) are left out by default, also with no filter; set `IgnoreBots = false` to get them. It's copied when subscribing.
 - `Subscribe` returns a `ChatSubscription`; `Dispose()` it to stop. Safe from inside the handler, and more than once.
 - `Send(text)` queues a message and returns false if `CanSend` is false (read-only mode, disabled, not logged in, login expired) or 100 messages are already waiting. Messages wait through reconnects. Line breaks become spaces; text is cut at 500 characters.
 - `Mode` (`ReadOnly`, `Authenticated`), `CanSend`, `IsConnected`, `State` (`Off`, `NotLoggedIn`, `Connecting`, `Connected`, `Reconnecting`, `LoginExpired`), `Status`, `Channel`, `BotLogin` (null in read-only mode), `LastNotice`.
@@ -78,6 +78,11 @@ To bake in a client ID, set `TwitchAuth.BakedClientId` in `Source/TwitchAuth.cs`
 
 - Supports RimWorld 1.6 and 1.7
 - Requires [Harmony](https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077)
+
+## Tests
+
+- Unit tests (IRC line parsing, badges, subscription filters, the incoming queue, sending): `dotnet test Tests` from the repo root. They load RimWorld's DLLs from the same path as the build.
+- In-game tests with the Pickle mod (delivery to mods on the main thread, order, filters, sending through the simulated connection): see [Pickle/README.md](Pickle/README.md).
 
 ## License
 

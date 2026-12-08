@@ -37,8 +37,14 @@ namespace TwitchConnector
         public string color; // "#RRGGBB", or empty
         public IReadOnlyDictionary<string, string> tags;
 
-        /// <summary>Whether the chatter shows this badge, e.g. "moderator", "subscriber" or "bot-badge" (a verified bot).</summary>
+        /// <summary>Whether the chatter shows this badge, e.g. "moderator", "subscriber" or "bot-badge" (a chat bot).</summary>
         public bool HasBadge(string badge) => BadgeVersion("badges", badge) != null;
+
+        /// <summary>
+        /// A bot account: Twitch's Chat Bot badge ("bot-badge"), as Nightbot shows. A bot without the badge can't be
+        /// told apart from a person.
+        /// </summary>
+        public bool IsBot => HasBadge("bot-badge");
 
         /// <summary>The channel's broadcaster.</summary>
         public bool IsBroadcaster => HasBadge("broadcaster");
@@ -204,6 +210,13 @@ namespace TwitchConnector
             text = text.Replace("\r", " ").Replace("\n", " ").Trim();
             if (text.Length > MaxMessageLength)
                 text = text.Substring(0, MaxMessageLength);
+            List<string> simulated = simulatedSent;
+            if (simulated != null)
+            {
+                lock (simulated)
+                    simulated.Add(text); // a simulated connection keeps it instead (TwitchChatTesting)
+                return true;
+            }
             outgoing.Enqueue(text);
             return true;
         }
@@ -308,6 +321,11 @@ namespace TwitchConnector
 
         internal static void Stop()
         {
+            if (simulatedSent != null)
+            {
+                simulatedSent = null;
+                SetState(BotState.Off, "Off");
+            }
             Session session = current;
             current = null;
             refreshedBy = null;
@@ -317,6 +335,25 @@ namespace TwitchConnector
             session.stopped = true;
             try { session.tcp?.Close(); } catch { /* closing unblocks the reader; errors don't matter */ }
             SetState(BotState.Off, "Off");
+        }
+
+        // ---- Simulated connection (TwitchChatTesting) ----
+
+        /// <summary>Messages sent while a simulated connection runs, instead of posting them; null when not simulating.</summary>
+        internal static volatile List<string> simulatedSent;
+
+        /// <summary>Stops any real connection and acts as a connected bot account. Main thread.</summary>
+        internal static void BeginSimulation(string channel, string botLogin)
+        {
+            Stop();
+            while (outgoing.TryDequeue(out _)) { } // nothing queued for the real channel goes out later
+            lock (incoming)
+                incoming.Clear();                    // tests see only the chat they inject
+            mode = ConnectionMode.Authenticated;
+            Channel = NormalizeChannel(channel);
+            BotLogin = NormalizeChannel(botLogin);
+            simulatedSent = new List<string>();
+            SetState(BotState.Connected, "Connected (simulated)");
         }
 
         private static void SetState(BotState newState, string newStatus)
@@ -607,15 +644,23 @@ namespace TwitchConnector
         /// <summary>A PRIVMSG (chat message) or USERNOTICE line, for the main thread.</summary>
         private static void QueueIncoming(string line, string args, bool notice)
         {
+            ChatMessage message = ParseMessage(line, args, notice);
+            if (message != null)
+                Enqueue(message, notice);
+        }
+
+        /// <summary>The chat message in a PRIVMSG or USERNOTICE line (<paramref name="args"/> from <see cref="Command"/>), or null without a user.</summary>
+        internal static ChatMessage ParseMessage(string line, string args, bool notice)
+        {
             int space = line.IndexOf(' ');
             Dictionary<string, string> tags = line.StartsWith("@") && space > 0 ? ParseTags(line.Substring(1, space - 1)) : new Dictionary<string, string>();
             // A notice comes from the server (":tmi.twitch.tv"); the user is in its "login" tag.
             string login = notice ? (tags.TryGetValue("login", out string user) ? user : "") : PrefixNick(line);
             if (login.Length == 0)
-                return;
+                return null;
             tags.TryGetValue("display-name", out string displayName);
             tags.TryGetValue("color", out string color);
-            var message = new ChatMessage
+            return new ChatMessage
             {
                 login = login,
                 displayName = string.IsNullOrEmpty(displayName) ? login : displayName,
@@ -624,6 +669,11 @@ namespace TwitchConnector
                 color = color ?? "",
                 tags = tags,
             };
+        }
+
+        /// <summary>Queues a chat message or notice for the main thread, as if it came from Twitch.</summary>
+        internal static void Enqueue(ChatMessage message, bool notice)
+        {
             Interlocked.Increment(ref received);
             lock (incoming)
             {
@@ -653,7 +703,7 @@ namespace TwitchConnector
         // ---- IRC parsing ----
 
         /// <summary>The IRC command of a line ("PING", "PRIVMSG", ...), skipping "@tags" and ":prefix"; args is the rest.</summary>
-        private static string Command(string line, out string args)
+        internal static string Command(string line, out string args)
         {
             int i = 0;
             if (line.StartsWith("@"))
@@ -747,7 +797,7 @@ namespace TwitchConnector
         public IEnumerable<string> Keywords;
         /// <summary>The chatter's login is one of these, ignoring case; a leading "@" or "#" is ignored.</summary>
         public IEnumerable<string> Users;
-        /// <summary>Leave out messages from chatters with Twitch's bot badge ("bot-badge", shown for verified bots). On by default.</summary>
+        /// <summary>Leave out messages from bot accounts (<see cref="ChatMessage.IsBot"/>: Twitch's Chat Bot badge, "bot-badge"). On by default.</summary>
         public bool IgnoreBots = true;
     }
 
@@ -776,7 +826,7 @@ namespace TwitchConnector
         {
             if (users != null && !users.Contains(message.login))
                 return false;
-            if (ignoreBots && message.HasBadge("bot-badge"))
+            if (ignoreBots && message.IsBot)
                 return false;
             if (keywords == null)
                 return true;

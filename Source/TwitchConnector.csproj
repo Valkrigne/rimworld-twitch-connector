@@ -8,6 +8,11 @@
   <ItemGroup>
     <Compile Remove="StatusReadout/**" />
     <None Remove="StatusReadout/**" />
+    <!-- The Pickle steps are their own assembly (Steps/TwitchConnector.Steps.csproj). -->
+    <Compile Remove="Steps/**" />
+    <None Remove="Steps/**" />
+    <InternalsVisibleTo Include="TwitchConnector.Tests" />
+    <InternalsVisibleTo Include="TwitchConnector.Steps" />
     <Reference Include="System.Security" />
     <Reference Include="UnityEngine.JSONSerializeModule"><HintPath>$(RimWorldManaged)/UnityEngine.JSONSerializeModule.dll</HintPath><Private>false</Private></Reference>
     <!-- Builds into the same folder, so no copy needed. -->
