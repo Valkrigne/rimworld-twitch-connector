@@ -2,7 +2,7 @@ Feature: Mods send chat through the bot account
 
   Background:
     Given the save "twitch-connector-colony" is loaded
-    And Twitch chat is simulated
+    And the Twitch connection is simulated
 
   Scenario: the simulated connection is a connected bot account
     Then the connection is simulated as "testbot" in "testchannel"

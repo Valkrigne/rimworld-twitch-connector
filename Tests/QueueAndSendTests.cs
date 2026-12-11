@@ -65,6 +65,30 @@ namespace TwitchConnector.Tests
         }
 
         [Fact]
+        public void RecentMessages_AreListedNewestFirst_WithoutTakingThemFromTheQueue()
+        {
+            TwitchChat.Enqueue(Chat("older"), notice: false);
+            TwitchChat.Enqueue(Chat("newer"), notice: true);
+            List<TwitchChat.Received> recent = TwitchChat.Recent();
+            Assert.Equal(new[] { "newer", "older" }, recent.Take(2).Select(r => r.message.text));
+            Assert.True(recent[0].notice);
+            Assert.Equal(2, TwitchChat.WaitingCount);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(new[] { "chat:older", "notice:newer" }, received); // still delivered
+            Assert.Equal("newer", TwitchChat.Recent()[0].message.text); // and still listed
+        }
+
+        [Fact]
+        public void RecentMessages_KeepOnlyTheLatest()
+        {
+            for (int i = 0; i < TwitchChat.RecentCount + 5; i++)
+                TwitchChat.Enqueue(Chat("m" + i), notice: false);
+            List<TwitchChat.Received> recent = TwitchChat.Recent();
+            Assert.Equal(TwitchChat.RecentCount, recent.Count);
+            Assert.Equal("m" + (TwitchChat.RecentCount + 4), recent[0].message.text);
+        }
+
+        [Fact]
         public void Subscriptions_GetChatButNotNotices()
         {
             var got = new List<string>();

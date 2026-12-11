@@ -2,10 +2,10 @@ Feature: Chat and notices reach mods in a running game
 
   Background:
     Given the save "twitch-connector-colony" is loaded
-    And Twitch chat is simulated
+    And the Twitch connection is simulated
 
   Scenario: a chat message raises MessageReceived
-    When "alice" types "hello there" in chat
+    When "alice" posts "hello there" in chat
     Then the events raised were "chat:alice:hello there"
     And everything was delivered on the main thread
 
@@ -14,7 +14,7 @@ Feature: Chat and notices reach mods in a running game
     Then the events raised were "notice:bob:resub"
 
   Scenario: a cheer is chat with bits
-    When "carol" cheers 100 bits
+    When "carol" cheers 100 bits in chat
     Then the events raised were "chat:carol:Cheer100"
 
   Scenario: chat and notices arriving together keep their order

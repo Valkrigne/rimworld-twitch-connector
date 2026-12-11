@@ -36,7 +36,7 @@ namespace TwitchConnector.Steps
 
         // ---- The simulated connection ----
 
-        [Given("Twitch chat is simulated")]
+        [Given("the Twitch connection is simulated")]
         public void Simulate(PickleContext ctx)
         {
             ctx.Require(Prefs.DevMode, "the simulated Twitch connection needs dev mode");
@@ -140,15 +140,15 @@ namespace TwitchConnector.Steps
 
         // ---- Chat in ----
 
-        [When("{string} types {string} in chat")]
+        [When("{string} posts {string} in chat")]
         public Task Types(PickleContext ctx, string login, string text) => Inject(ctx, login, text, notice: false);
 
         /// <summary>Twitch's Chat Bot badge, with the badges Nightbot sends.</summary>
-        [When("the chat bot {string} types {string} in chat")]
+        [When("the chat bot {string} posts {string} in chat")]
         public Task BotTypes(PickleContext ctx, string login, string text) =>
             Inject(ctx, login, text, notice: false, ("badges", "moderator/1,subscriber/24,bot-badge/1"), ("mod", "1"));
 
-        [When("{string} cheers {int} bits")]
+        [When("{string} cheers {int} bits in chat")]
         public Task Cheers(PickleContext ctx, string login, int bits) =>
             Inject(ctx, login, "Cheer" + bits, notice: false, ("bits", bits.ToString()));
 
@@ -184,7 +184,7 @@ namespace TwitchConnector.Steps
 
         private static void Queue(PickleContext ctx, string login, string text, bool notice, params (string key, string value)[] tags)
         {
-            ctx.Require(TwitchChatTesting.Active, "chat needs the step 'Twitch chat is simulated' first");
+            ctx.Require(TwitchChatTesting.Active, "chat needs the step 'the Twitch connection is simulated' first");
             var all = new Dictionary<string, string> { ["user-id"] = "test-" + login, ["display-name"] = login };
             foreach ((string key, string value) in tags)
                 all[key] = value;

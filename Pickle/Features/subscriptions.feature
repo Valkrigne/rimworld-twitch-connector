@@ -2,7 +2,7 @@ Feature: Subscriptions get the chat their filter asks for
 
   Background:
     Given the save "twitch-connector-colony" is loaded
-    And Twitch chat is simulated
+    And the Twitch connection is simulated
 
   Scenario: a keyword filter matches anywhere in the message, ignoring case
     Given a subscription "joins" to messages containing "!join"
@@ -22,8 +22,8 @@ Feature: Subscriptions get the chat their filter asks for
   Scenario: chat bots are left out unless asked for
     Given a subscription "people" to all chat
     And a subscription "everyone" to all chat, bots included
-    When the chat bot "nightbot" types "Follow the channel!" in chat
-    And "alice" types "hi" in chat
+    When the chat bot "nightbot" posts "Follow the channel!" in chat
+    And "alice" posts "hi" in chat
     Then subscription "people" got "chat:alice:hi"
     And subscription "everyone" got "chat:nightbot:Follow the channel!, chat:alice:hi"
     And the events raised were "chat:nightbot:Follow the channel!, chat:alice:hi"
@@ -37,7 +37,7 @@ Feature: Subscriptions get the chat their filter asks for
 
   Scenario: a stopped subscription gets nothing more
     Given a subscription "all" to all chat
-    When "alice" types "one" in chat
+    When "alice" posts "one" in chat
     And subscription "all" is stopped
-    And "alice" types "two" in chat
+    And "alice" posts "two" in chat
     Then subscription "all" got "chat:alice:one"

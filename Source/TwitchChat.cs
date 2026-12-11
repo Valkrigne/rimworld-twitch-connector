@@ -233,6 +233,32 @@ namespace TwitchConnector
         }
         private static readonly LinkedList<Incoming> incoming = new LinkedList<Incoming>();
 
+        /// <summary>A received chat message or notice, as the settings' debug view lists it.</summary>
+        internal struct Received
+        {
+            public DateTime at;
+            public ChatMessage message;
+            public bool notice;
+        }
+
+        /// <summary>How many recent messages the debug view keeps.</summary>
+        internal const int RecentCount = 50;
+        // The last RecentCount messages received, oldest first: a copy kept apart from the queue, so viewing it takes nothing from it. Locked.
+        private static readonly Queue<Received> recent = new Queue<Received>();
+
+        /// <summary>The most recently received messages, newest first, whether or not they've been handed to mods yet.</summary>
+        internal static List<Received> Recent()
+        {
+            lock (recent)
+                return recent.Reverse().ToList();
+        }
+
+        /// <summary>Messages received and not yet handed to mods (they wait for a game to be running).</summary>
+        internal static int WaitingCount
+        {
+            get { lock (incoming) return incoming.Count; }
+        }
+
         private static volatile Session current;
 
         /// <summary>
@@ -675,6 +701,12 @@ namespace TwitchConnector
         internal static void Enqueue(ChatMessage message, bool notice)
         {
             Interlocked.Increment(ref received);
+            lock (recent)
+            {
+                recent.Enqueue(new Received { at = DateTime.Now, message = message, notice = notice });
+                if (recent.Count > RecentCount)
+                    recent.Dequeue();
+            }
             lock (incoming)
             {
                 incoming.AddLast(new Incoming { message = message, notice = notice });

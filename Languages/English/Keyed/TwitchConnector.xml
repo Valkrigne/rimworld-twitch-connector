@@ -11,13 +11,14 @@
 
   <TwitchConnector_ClientId>Twitch app client ID</TwitchConnector_ClientId>
   <TwitchConnector_ClientIdHint>Register an app at dev.twitch.tv/console: category Chat Bot, client type Public, OAuth redirect URL http://localhost. Paste its client ID here. Only needed for "Log in with Twitch".</TwitchConnector_ClientIdHint>
-  <TwitchConnector_LoggedInAs>Bot account: {0}</TwitchConnector_LoggedInAs>
-  <TwitchConnector_NotLoggedIn>Bot account: not logged in</TwitchConnector_NotLoggedIn>
+  <TwitchConnector_NotLoggedIn>Not logged in</TwitchConnector_NotLoggedIn>
   <TwitchConnector_LogIn>Log in with Twitch</TwitchConnector_LogIn>
   <TwitchConnector_UseToken>Use a token instead</TwitchConnector_UseToken>
   <TwitchConnector_LogOut>Log out</TwitchConnector_LogOut>
   <TwitchConnector_LoggedOut>Logged out.</TwitchConnector_LoggedOut>
   <TwitchConnector_LoginDone>Logged in as {0}.</TwitchConnector_LoginDone>
+  <TwitchConnector_LoginStatusLabel>Logging in</TwitchConnector_LoginStatusLabel>
+  <TwitchConnector_TokenLabel>Access token</TwitchConnector_TokenLabel>
   <TwitchConnector_EnterCode>Go to {0} and enter this code:</TwitchConnector_EnterCode>
   <TwitchConnector_EnterCodeHint>Make sure you're logged in to Twitch as the bot account in that browser, not your own.</TwitchConnector_EnterCodeHint>
   <TwitchConnector_OpenPage>Open the page</TwitchConnector_OpenPage>
@@ -27,9 +28,23 @@
   <TwitchConnector_TokenInvalid>Twitch says that token is invalid or expired.</TwitchConnector_TokenInvalid>
   <TwitchConnector_CantReach>Couldn't reach Twitch ({0}).</TwitchConnector_CantReach>
 
-  <TwitchConnector_Status>Connection: {0}</TwitchConnector_Status>
-  <TwitchConnector_MessageCounts>Chat messages received: {0}, handed to mods: {1} (only during a game)</TwitchConnector_MessageCounts>
-  <TwitchConnector_LastNotice>Last notice from Twitch: {0}</TwitchConnector_LastNotice>
+  <TwitchConnector_SectionMode>Mode</TwitchConnector_SectionMode>
+  <TwitchConnector_SectionBot>Bot account</TwitchConnector_SectionBot>
+  <TwitchConnector_SectionConnection>Connection</TwitchConnector_SectionConnection>
+  <TwitchConnector_NeedsBotMode>Needs bot account mode</TwitchConnector_NeedsBotMode>
+  <TwitchConnector_SectionDebug>Debug</TwitchConnector_SectionDebug>
+  <TwitchConnector_StatusLabel>Status</TwitchConnector_StatusLabel>
+  <TwitchConnector_MessagesLabel>Messages</TwitchConnector_MessagesLabel>
+  <TwitchConnector_LastNoticeLabel>Last notice from Twitch</TwitchConnector_LastNoticeLabel>
+  <TwitchConnector_AccountLabel>Logged in as</TwitchConnector_AccountLabel>
+  <TwitchConnector_LogInHint>Log in through your browser (as the bot account)</TwitchConnector_LogInHint>
+  <TwitchConnector_UseTokenHint>Or paste an access token</TwitchConnector_UseTokenHint>
+  <TwitchConnector_Send>Send</TwitchConnector_Send>
+  <TwitchConnector_ShowIncoming>Show incoming messages</TwitchConnector_ShowIncoming>
+  <TwitchConnector_ShowIncomingTip>Lists the last 50 chat messages and events (subs, gifts, raids, ...) read from Twitch, newest first, to check that chat is arriving. Viewing them doesn't take them from mods: they're still handed over once a game is running.</TwitchConnector_ShowIncomingTip>
+  <TwitchConnector_IncomingWaiting>Waiting for a game to hand to mods: {0}</TwitchConnector_IncomingWaiting>
+  <TwitchConnector_IncomingNone>Nothing received yet.</TwitchConnector_IncomingNone>
+  <TwitchConnector_MessageCounts>{0} received, {1} handed to mods (only during a game)</TwitchConnector_MessageCounts>
   <TwitchConnector_Readout>● Twitch bot: #{0}</TwitchConnector_Readout>
   <TwitchConnector_ReadoutReadOnly>● Twitch (read-only): #{0}</TwitchConnector_ReadoutReadOnly>
   <TwitchConnector_ReadoutNoChannel>● Twitch: no channel</TwitchConnector_ReadoutNoChannel>

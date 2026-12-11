@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using UnityEngine;
 using Verse;
@@ -103,59 +104,159 @@ namespace TwitchConnector
             }
         }
 
+        private Vector2 settingsScroll;
+        private float settingsHeight; // measured on the previous frame
+
         public override void DoSettingsWindowContents(Rect inRect)
         {
-            var list = new Listing_Standard();
-            list.Begin(inRect);
+            // Scroll: the login steps and the incoming messages can overflow the window.
+            var viewRect = new Rect(0f, 0f, inRect.width - 16f, Mathf.Max(settingsHeight, inRect.height));
+            Widgets.BeginScrollView(inRect, ref settingsScroll, viewRect);
+            var list = new Listing_Standard { maxOneColumn = true };
+            list.Begin(viewRect);
 
-            list.CheckboxLabeled("TwitchConnector_Enabled".Translate(), ref Settings.enabled);
-            Settings.channel = list.TextEntryLabeled("TwitchConnector_Channel".Translate(), Settings.channel);
+            CheckboxRow(list, "TwitchConnector_Enabled".Translate(), ref Settings.enabled);
+            Settings.channel = Widgets.TextField(FormRow(list, "TwitchConnector_Channel".Translate()), Settings.channel);
 
-            list.GapLine();
-            if (list.RadioButton("TwitchConnector_ModeReadOnly".Translate(), Settings.mode == ConnectionMode.ReadOnly,
-                    tooltip: "TwitchConnector_ModeReadOnlyTip".Translate()))
-                Settings.mode = ConnectionMode.ReadOnly;
-            if (list.RadioButton("TwitchConnector_ModeAuthenticated".Translate(), Settings.mode == ConnectionMode.Authenticated,
-                    tooltip: "TwitchConnector_ModeAuthenticatedTip".Translate()))
-                Settings.mode = ConnectionMode.Authenticated;
-            if (Settings.mode == ConnectionMode.Authenticated)
-                DoAuthentication(list);
+            Section(list, "TwitchConnector_SectionMode");
+            ModeRow(list, ConnectionMode.ReadOnly, "TwitchConnector_ModeReadOnly", "TwitchConnector_ModeReadOnlyTip");
+            ModeRow(list, ConnectionMode.Authenticated, "TwitchConnector_ModeAuthenticated", "TwitchConnector_ModeAuthenticatedTip");
 
-            list.GapLine();
-            list.Label("TwitchConnector_Status".Translate(TwitchChat.Status));
-            Hint(list, "TwitchConnector_MessageCounts".Translate(TwitchChat.ReceivedCount, TwitchChat.DeliveredCount));
+            bool bot = Settings.mode == ConnectionMode.Authenticated;
+            Section(list, "TwitchConnector_SectionBot", bot ? null : "TwitchConnector_NeedsBotMode");
+            SetDisabled(!bot); // shown greyed out in read-only mode, so it's clear what bot mode adds
+            DoAuthentication(list);
+            SetDisabled(false);
+
+            Section(list, "TwitchConnector_SectionConnection");
+            ValueRow(list, "TwitchConnector_StatusLabel".Translate(), TwitchChat.Status);
+            ValueRow(list, "TwitchConnector_MessagesLabel".Translate(),
+                "TwitchConnector_MessageCounts".Translate(TwitchChat.ReceivedCount, TwitchChat.DeliveredCount));
             if (!TwitchChat.LastNotice.NullOrEmpty())
-                Hint(list, "TwitchConnector_LastNotice".Translate(TwitchChat.LastNotice));
-            if (list.ButtonText("TwitchConnector_Reconnect".Translate()))
+                ValueRow(list, "TwitchConnector_LastNoticeLabel".Translate(), TwitchChat.LastNotice);
+            if (Widgets.ButtonText(FormRow(list, ""), "TwitchConnector_Reconnect".Translate()))
                 ApplyConnection();
 
-            if (Settings.mode == ConnectionMode.Authenticated)
-            {
-                list.GapLine();
-                Rect testRow = list.GetRect(30f);
-                testMessage = Widgets.TextField(new Rect(testRow.x, testRow.y, testRow.width - 160f, testRow.height), testMessage);
-                if (Widgets.ButtonText(new Rect(testRow.xMax - 150f, testRow.y, 150f, testRow.height), "TwitchConnector_SendTest".Translate()))
-                    testResult = TwitchChat.Send(testMessage)
-                        ? (TwitchChat.IsConnected ? "TwitchConnector_TestSent" : "TwitchConnector_TestQueued").Translate()
-                        : "TwitchConnector_TestNotSent".Translate();
-                if (!testResult.NullOrEmpty())
-                    Hint(list, testResult);
-            }
+            Section(list, "TwitchConnector_SectionDebug");
+            SetDisabled(!bot);
+            Rect test = FormRow(list, "TwitchConnector_SendTest".Translate(), bot ? null : "TwitchConnector_NeedsBotMode".Translate().ToString());
+            testMessage = Widgets.TextField(test, testMessage);
+            if (Button(new Rect(test.xMax + 10f, test.y, 100f, test.height), "TwitchConnector_Send".Translate()))
+                testResult = TwitchChat.Send(testMessage)
+                    ? (TwitchChat.IsConnected ? "TwitchConnector_TestSent" : "TwitchConnector_TestQueued").Translate()
+                    : "TwitchConnector_TestNotSent".Translate();
+            if (bot && !testResult.NullOrEmpty())
+                ValueRow(list, "", testResult, hint: true);
+            SetDisabled(false);
+            CheckboxRow(list, "TwitchConnector_ShowIncoming".Translate(), ref showIncoming, "TwitchConnector_ShowIncomingTip".Translate());
+            if (showIncoming)
+                DoIncoming(list);
 
+            settingsHeight = list.CurHeight;
             list.End();
+            Widgets.EndScrollView();
         }
 
-        /// <summary>Client ID (if none is baked in), the bot account and its login buttons.</summary>
+        // ---- Form layout: labels on the left, every control in one column (as in Twitch Colonists' settings) ----
+
+        private const float LabelWidth = 380f, ControlWidth = 240f, RowHeight = 30f;
+
+        /// <summary>A heading that starts a group of settings, with why it's greyed out, if it is (<paramref name="disabledKey"/>).</summary>
+        private static void Section(Listing_Standard list, string key, string disabledKey = null)
+        {
+            list.Gap(12f);
+            Text.Font = GameFont.Medium;
+            Rect heading = list.Label(key.Translate());
+            Text.Font = GameFont.Small;
+            if (disabledKey != null)
+            {
+                Text.Font = GameFont.Medium;
+                float width = Text.CalcSize(key.Translate()).x;
+                Text.Font = GameFont.Small;
+                GUI.color = Color.gray;
+                Text.Anchor = TextAnchor.LowerLeft;
+                Widgets.Label(new Rect(heading.x + width + 12f, heading.y, heading.width - width - 12f, heading.height - 2f), disabledKey.Translate());
+                Text.Anchor = TextAnchor.UpperLeft;
+                GUI.color = Color.white;
+            }
+            list.GapLine(6f);
+        }
+
+        /// <summary>
+        /// While set, rows are drawn greyed out and don't respond (for settings that don't apply right now, such as the
+        /// bot account in read-only mode). Reset it after the rows.
+        /// </summary>
+        private static bool disabled;
+
+        private static void SetDisabled(bool value)
+        {
+            disabled = value;
+            GUI.enabled = !value;
+            GUI.color = TextColor;
+        }
+
+        /// <summary>The colour to put back after drawing something in another colour.</summary>
+        private static Color TextColor => disabled ? Color.gray : Color.white;
+
+        /// <summary>A button that's greyed out and does nothing while <see cref="disabled"/> (or not <paramref name="active"/>).</summary>
+        private static bool Button(Rect rect, string label, bool active = true) =>
+            Widgets.ButtonText(rect, label, active: active && !disabled) && active && !disabled;
+
+        /// <summary>A form row with its label (and tooltip); returns where its control goes. A long label wraps.</summary>
+        private static Rect FormRow(Listing_Standard list, string label, string tooltip = null)
+        {
+            float height = Mathf.Max(RowHeight, Text.CalcHeight(label, LabelWidth - 10f));
+            Rect row = list.GetRect(height);
+            Text.Anchor = TextAnchor.MiddleLeft;
+            Widgets.Label(new Rect(row.x, row.y, LabelWidth - 10f, height), label);
+            Text.Anchor = TextAnchor.UpperLeft;
+            if (tooltip != null)
+            {
+                Widgets.DrawHighlightIfMouseover(row);
+                TooltipHandler.TipRegion(row, tooltip);
+            }
+            list.Gap(4f);
+            return new Rect(row.x + LabelWidth, row.y + (height - RowHeight) / 2f, Mathf.Min(ControlWidth, row.width - LabelWidth), RowHeight);
+        }
+
+        private static void CheckboxRow(Listing_Standard list, string label, ref bool value, string tooltip = null)
+        {
+            Rect control = FormRow(list, label, tooltip);
+            Widgets.Checkbox(control.x, control.y + (control.height - 24f) / 2f, ref value, disabled: disabled);
+        }
+
+        private static void ModeRow(Listing_Standard list, ConnectionMode mode, string labelKey, string tipKey)
+        {
+            Rect control = FormRow(list, labelKey.Translate(), tipKey.Translate());
+            if (Widgets.RadioButton(control.x, control.y + (control.height - 24f) / 2f, Settings.mode == mode) && !disabled)
+                Settings.mode = mode;
+        }
+
+        /// <summary>A label and a read-only value in the control column, wrapping into the rest of the row.</summary>
+        private static void ValueRow(Listing_Standard list, string label, string value, bool hint = false)
+        {
+            float valueWidth = list.ColumnWidth - LabelWidth;
+            float height = Mathf.Max(RowHeight, Text.CalcHeight(value, valueWidth), Text.CalcHeight(label, LabelWidth - 10f));
+            Rect row = list.GetRect(height);
+            Text.Anchor = TextAnchor.MiddleLeft;
+            Widgets.Label(new Rect(row.x, row.y, LabelWidth - 10f, height), label);
+            if (hint)
+                GUI.color = Color.gray;
+            Widgets.Label(new Rect(row.x + LabelWidth, row.y, valueWidth, height), value);
+            GUI.color = TextColor;
+            Text.Anchor = TextAnchor.UpperLeft;
+            list.Gap(4f);
+        }
+
+        /// <summary>Client ID (if none is baked in), the bot account, and logging in or out.</summary>
         private void DoAuthentication(Listing_Standard list)
         {
             if (TwitchAuth.BakedClientId.Length == 0)
-            {
-                Settings.clientId = list.TextEntryLabeled("TwitchConnector_ClientId".Translate(), Settings.clientId);
-                Hint(list, "TwitchConnector_ClientIdHint".Translate());
-            }
-            list.Label(Settings.LoggedIn
-                ? "TwitchConnector_LoggedInAs".Translate(Settings.botLogin.NullOrEmpty() ? "?" : Settings.botLogin)
-                : "TwitchConnector_NotLoggedIn".Translate());
+                Settings.clientId = Widgets.TextField(FormRow(list, "TwitchConnector_ClientId".Translate(), "TwitchConnector_ClientIdHint".Translate()),
+                    Settings.clientId);
+            ValueRow(list, "TwitchConnector_AccountLabel".Translate(), Settings.LoggedIn
+                ? (Settings.botLogin.NullOrEmpty() ? "?" : Settings.botLogin)
+                : "TwitchConnector_NotLoggedIn".Translate().ToString());
             if (deviceLogin != null)
                 DoDeviceLogin(list);
             else if (pasting)
@@ -163,29 +264,32 @@ namespace TwitchConnector
             else
                 DoAccountButtons(list);
             if (!authMessage.NullOrEmpty())
-                Hint(list, authMessage);
+                ValueRow(list, "", authMessage, hint: true);
         }
 
+        /// <summary>Logging in (two ways) while logged out; logging out while logged in.</summary>
         private void DoAccountButtons(Listing_Standard list)
         {
-            Rect row = list.GetRect(30f);
-            float width = (row.width - 20f) / 3f;
-            if (Widgets.ButtonText(new Rect(row.x, row.y, width, row.height), "TwitchConnector_LogIn".Translate()))
+            if (Settings.LoggedIn)
+            {
+                if (Button(FormRow(list, ""), "TwitchConnector_LogOut".Translate()))
+                {
+                    TwitchAuth.RevokeInBackground(Settings.accessToken);
+                    UseTokens("", "", "");
+                    authMessage = "TwitchConnector_LoggedOut".Translate();
+                }
+                return;
+            }
+            if (Button(FormRow(list, "TwitchConnector_LogInHint".Translate()), "TwitchConnector_LogIn".Translate()))
             {
                 authMessage = null;
                 deviceLogin = TwitchAuth.DeviceLogin.Start();
             }
-            if (Widgets.ButtonText(new Rect(row.x + width + 10f, row.y, width, row.height), "TwitchConnector_UseToken".Translate()))
+            if (Button(FormRow(list, "TwitchConnector_UseTokenHint".Translate()), "TwitchConnector_UseToken".Translate()))
             {
                 authMessage = null;
                 pasting = true;
                 pastedToken = "";
-            }
-            if (Settings.LoggedIn && Widgets.ButtonText(new Rect(row.x + 2f * (width + 10f), row.y, width, row.height), "TwitchConnector_LogOut".Translate()))
-            {
-                TwitchAuth.RevokeInBackground(Settings.accessToken);
-                UseTokens("", "", "");
-                authMessage = "TwitchConnector_LoggedOut".Translate();
             }
         }
 
@@ -206,21 +310,21 @@ namespace TwitchConnector
                 return;
             }
 
-            Hint(list, login.Status);
+            ValueRow(list, "TwitchConnector_LoginStatusLabel".Translate(), login.Status, hint: true);
             if (!login.UserCode.NullOrEmpty())
             {
-                list.Label("TwitchConnector_EnterCode".Translate(login.VerificationUri));
+                Rect code = FormRow(list, "TwitchConnector_EnterCode".Translate(login.VerificationUri), "TwitchConnector_EnterCodeHint".Translate());
                 Text.Font = GameFont.Medium;
-                list.Label(login.UserCode);
+                Text.Anchor = TextAnchor.MiddleLeft;
+                Widgets.Label(new Rect(code.x, code.y - 4f, code.width, code.height + 8f), login.UserCode);
+                Text.Anchor = TextAnchor.UpperLeft;
                 Text.Font = GameFont.Small;
-                Hint(list, "TwitchConnector_EnterCodeHint".Translate());
+                ValueRow(list, "", "TwitchConnector_EnterCodeHint".Translate(), hint: true);
             }
-            Rect row = list.GetRect(30f);
-            float width = (row.width - 10f) / 2f;
-            if (!login.VerificationUri.NullOrEmpty() &&
-                Widgets.ButtonText(new Rect(row.x, row.y, width, row.height), "TwitchConnector_OpenPage".Translate()))
+            Rect buttons = FormRow(list, "");
+            if (!login.VerificationUri.NullOrEmpty() && Button(buttons, "TwitchConnector_OpenPage".Translate()))
                 Application.OpenURL(login.VerificationUri);
-            if (Widgets.ButtonText(new Rect(row.x + width + 10f, row.y, width, row.height), "CancelButton".Translate()))
+            if (Button(new Rect(buttons.xMax + 10f, buttons.y, 100f, buttons.height), "CancelButton".Translate()))
             {
                 login.Cancel();
                 deviceLogin = null;
@@ -243,14 +347,12 @@ namespace TwitchConnector
                 return;
             }
 
-            Hint(list, "TwitchConnector_TokenHint".Translate());
             // Masked: the settings window may be on stream.
-            pastedToken = GUI.PasswordField(list.GetRect(30f), pastedToken, '*');
-            Rect row = list.GetRect(30f);
-            float width = (row.width - 10f) / 2f;
+            pastedToken = GUI.PasswordField(FormRow(list, "TwitchConnector_TokenLabel".Translate(), "TwitchConnector_TokenHint".Translate()), pastedToken, '*');
+            ValueRow(list, "", "TwitchConnector_TokenHint".Translate(), hint: true);
+            Rect buttons = FormRow(list, "");
             bool checking = tokenCheck != null;
-            if (Widgets.ButtonText(new Rect(row.x, row.y, width, row.height),
-                    (checking ? "TwitchConnector_Checking" : "TwitchConnector_UseThisToken").Translate(), active: !checking) && !checking)
+            if (Button(buttons, (checking ? "TwitchConnector_Checking" : "TwitchConnector_UseThisToken").Translate(), active: !checking))
             {
                 string token = pastedToken.Trim();
                 if (token.StartsWith("oauth:"))
@@ -259,7 +361,7 @@ namespace TwitchConnector
                 if (token.Length > 0)
                     tokenCheck = new TokenCheck(token);
             }
-            if (Widgets.ButtonText(new Rect(row.x + width + 10f, row.y, width, row.height), "CancelButton".Translate()))
+            if (Button(new Rect(buttons.xMax + 10f, buttons.y, 100f, buttons.height), "CancelButton".Translate()))
             {
                 pasting = false;
                 pastedToken = "";
@@ -267,11 +369,63 @@ namespace TwitchConnector
             }
         }
 
+        private bool showIncoming; // debug view, not saved
+        private Vector2 incomingScroll;
+        private const float IncomingHeight = 160f, LineHeight = 18f;
+
+        /// <summary>
+        /// Debug view: the last messages read from Twitch, newest first, from a copy kept for it, so nothing is taken
+        /// from the queue (<see cref="TwitchChat.Recent"/>). Shows whether chat is arriving, at the main menu too.
+        /// </summary>
+        private void DoIncoming(Listing_Standard list)
+        {
+            Hint(list, "TwitchConnector_IncomingWaiting".Translate(TwitchChat.WaitingCount));
+            List<TwitchChat.Received> recent = TwitchChat.Recent();
+            Rect box = list.GetRect(IncomingHeight);
+            Widgets.DrawBoxSolidWithOutline(box, new Color(0f, 0f, 0f, 0.35f), Color.gray);
+            Rect outer = box.ContractedBy(4f);
+            if (recent.Count == 0)
+            {
+                Hint(new Rect(outer.x, outer.y, outer.width, LineHeight), "TwitchConnector_IncomingNone".Translate());
+                return;
+            }
+            var view = new Rect(0f, 0f, outer.width - 16f, recent.Count * LineHeight);
+            Widgets.BeginScrollView(outer, ref incomingScroll, view);
+            Text.Font = GameFont.Tiny;
+            for (int i = 0; i < recent.Count; i++)
+            {
+                var row = new Rect(0f, i * LineHeight, view.width, LineHeight);
+                string line = IncomingLine(recent[i]);
+                Widgets.Label(row, line.Truncate(row.width));
+                TooltipHandler.TipRegion(row, line);
+            }
+            Text.Font = GameFont.Small;
+            Widgets.EndScrollView();
+        }
+
+        /// <summary>"12:03:41  alice: hello", "12:03:45  [subgift] bob" or "12:04:02  carol (100 bits): Cheer100".</summary>
+        private static string IncomingLine(TwitchChat.Received received)
+        {
+            ChatMessage m = received.message;
+            string kind = received.notice && m.tags.TryGetValue("msg-id", out string id) ? "[" + id + "] " : "";
+            string bits = m.tags.TryGetValue("bits", out string b) ? " (" + b + " bits)" : "";
+            // Chat is shown as plain text: no rich-text tags from viewers, one line each.
+            string text = (m.text ?? "").StripTags().Replace('\n', ' ').Replace('\r', ' ');
+            return received.at.ToString("HH:mm:ss") + "  " + kind + m.displayName + bits + (text.Length > 0 ? ": " + text : "");
+        }
+
+        private static void Hint(Rect rect, string text)
+        {
+            GUI.color = Color.gray;
+            Widgets.Label(rect, text);
+            GUI.color = TextColor;
+        }
+
         private static void Hint(Listing_Standard list, string text)
         {
             GUI.color = Color.gray;
             list.Label(text);
-            GUI.color = Color.white;
+            GUI.color = TextColor;
         }
     }
 
