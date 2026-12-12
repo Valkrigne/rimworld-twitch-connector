@@ -44,6 +44,11 @@ namespace TwitchConnector
 
         private static void ApplyConnection()
         {
+            // A restart stops the running session, which would drop tokens it refreshed and nobody saved yet; the
+            // old refresh token is used up by then. Save them first, unless the login itself is what changed
+            // (logging out or in): then the old session's tokens mustn't come back.
+            if (Settings.accessToken == appliedToken)
+                SaveRefreshedTokens();
             appliedEnabled = Settings.enabled;
             appliedMode = Settings.mode;
             appliedChannel = TwitchChat.NormalizeChannel(Settings.channel);

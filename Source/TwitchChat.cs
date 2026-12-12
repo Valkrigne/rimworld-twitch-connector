@@ -358,7 +358,8 @@ namespace TwitchConnector
             Channel = null;
             if (session == null)
                 return;
-            session.stopped = true;
+            lock (stateLock)
+                session.stopped = true;
             try { session.tcp?.Close(); } catch { /* closing unblocks the reader; errors don't matter */ }
             SetState(BotState.Off, "Off");
         }
@@ -382,10 +383,32 @@ namespace TwitchConnector
             SetState(BotState.Connected, "Connected (simulated)");
         }
 
+        // Guards state, status and BotLogin against a stopped session's thread: see SetState(Session, ...).
+        private static readonly object stateLock = new object();
+
         private static void SetState(BotState newState, string newStatus)
         {
-            state = newState;
-            status = newStatus;
+            lock (stateLock)
+            {
+                state = newState;
+                status = newStatus;
+            }
+        }
+
+        /// <summary>
+        /// A session's own state change, dropped once the session is stopped: its thread can be mid-way through a
+        /// network call when the connection is restarted or turned off, and must not overwrite what replaced it.
+        /// <see cref="Stop"/> sets the stop flag under the same lock, so the check and the write can't straddle it.
+        /// </summary>
+        private static void SetState(Session session, BotState newState, string newStatus)
+        {
+            lock (stateLock)
+            {
+                if (session.stopped)
+                    return;
+                state = newState;
+                status = newStatus;
+            }
         }
 
         /// <summary>
@@ -456,14 +479,12 @@ namespace TwitchConnector
                 catch (TwitchAuth.AuthException e)
                 {
                     // e.g. the token lacks the chat scopes: retrying won't help.
-                    if (!session.stopped)
-                        SetState(BotState.LoginExpired, e.Message + " Log in again in the Twitch Connector settings.");
+                    SetState(session, BotState.LoginExpired, e.Message + " Log in again in the Twitch Connector settings.");
                     return;
                 }
                 catch (Exception e)
                 {
-                    if (!session.stopped)
-                        SetState(BotState.Reconnecting, "Can't reach Twitch (" + e.Message + "), retrying...");
+                    SetState(session, BotState.Reconnecting, "Can't reach Twitch (" + e.Message + "), retrying...");
                     Wait(session, ref delayMs);
                     continue;
                 }
@@ -477,8 +498,7 @@ namespace TwitchConnector
                 }
                 catch (Exception e)
                 {
-                    if (!session.stopped)
-                        SetState(BotState.Reconnecting, "Disconnected (" + e.Message + "), retrying...");
+                    SetState(session, BotState.Reconnecting, "Disconnected (" + e.Message + "), retrying...");
                 }
                 if (session.stopped)
                     return;
@@ -491,7 +511,7 @@ namespace TwitchConnector
                     continue;
                 }
                 if (state != BotState.Reconnecting)
-                    SetState(BotState.Reconnecting, "Disconnected, reconnecting...");
+                    SetState(session, BotState.Reconnecting, "Disconnected, reconnecting...");
                 Wait(session, ref delayMs);
             }
         }
@@ -499,7 +519,7 @@ namespace TwitchConnector
         /// <summary>False when the token is invalid and can't be refreshed.</summary>
         private static bool EnsureValidToken(Session session)
         {
-            SetState(BotState.Connecting, "Checking the bot's login...");
+            SetState(session, BotState.Connecting, "Checking the bot's login...");
             string login = TwitchAuth.Validate(session.access);
             if (login == null)
             {
@@ -519,14 +539,15 @@ namespace TwitchConnector
                     return false;
             }
             session.login = login;
-            BotLogin = login;
+            lock (stateLock)
+                if (!session.stopped)
+                    BotLogin = login; // a stopped session mustn't name its account over the one that replaced it
             return true;
         }
 
         private static void ExpireLogin(Session session)
         {
-            if (!session.stopped)
-                SetState(BotState.LoginExpired, "Login expired or was revoked. Log in again in the Twitch Connector settings.");
+            SetState(session, BotState.LoginExpired, "Login expired or was revoked. Log in again in the Twitch Connector settings.");
         }
 
         private static void Wait(Session session, ref int delayMs)
@@ -539,7 +560,7 @@ namespace TwitchConnector
         /// <summary>One IRC connection until it drops. Returns true if Twitch rejected the login.</summary>
         private static bool Connect(Session session, ref int delayMs)
         {
-            SetState(BotState.Connecting, "Connecting to #" + session.channel + "...");
+            SetState(session, BotState.Connecting, "Connecting to #" + session.channel + "...");
             using (var tcp = new TcpClient())
             {
                 session.tcp = tcp;
@@ -549,6 +570,10 @@ namespace TwitchConnector
                 using (var ssl = new SslStream(tcp.GetStream()))
                 {
                     ssl.AuthenticateAsClient(Host);
+                    // Stopped while connecting (Stop may have run before session.tcp was set, so nothing closed
+                    // this one): don't log in.
+                    if (session.stopped)
+                        return false;
                     var utf8 = new UTF8Encoding(false);
                     var reader = new StreamReader(ssl, utf8);
                     var writer = new StreamWriter(ssl, utf8) { NewLine = "\r\n", AutoFlush = true };
@@ -581,7 +606,7 @@ namespace TwitchConnector
                                     Write("PONG " + args);
                                     break;
                                 case "JOIN" when args == "#" + session.channel && PrefixNick(line) == session.login:
-                                    SetState(BotState.Connected, session.readOnly
+                                    SetState(session, BotState.Connected, session.readOnly
                                         ? "Connected (read-only) to #" + session.channel
                                         : "Connected as " + session.login + " to #" + session.channel);
                                     delayMs = 2000;
