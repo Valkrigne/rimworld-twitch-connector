@@ -111,6 +111,36 @@ namespace TwitchConnector.Tests
         }
 
         [Fact]
+        public void SkipBacklog_LeavesOutWhatWaitedForTheGame_ForThatSubscriptionOnly()
+        {
+            var live = new List<string>();
+            var all = new List<string>();
+            Subscribe(m => live.Add(m.text), new ChatFilter { SkipBacklog = true });
+            Subscribe(m => all.Add(m.text));
+            TwitchChat.Enqueue(Chat("at the menu"), notice: false);
+            TwitchChat.GameStarted();
+            TwitchChat.Enqueue(Chat("in game"), notice: false);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(new[] { "in game" }, live);
+            Assert.Equal(new[] { "at the menu", "in game" }, all);
+            Assert.Equal(new[] { "chat:at the menu", "chat:in game" }, received); // the event gets everything
+        }
+
+        [Fact]
+        public void SkipBacklog_NextGame_HasItsOwnBacklog()
+        {
+            var live = new List<string>();
+            Subscribe(m => live.Add(m.text), new ChatFilter { SkipBacklog = true });
+            TwitchChat.GameStarted();
+            TwitchChat.Enqueue(Chat("first game"), notice: false);
+            TwitchChat.DispatchIncoming();
+            TwitchChat.Enqueue(Chat("while loading"), notice: false);
+            TwitchChat.GameStarted();
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(new[] { "first game" }, live);
+        }
+
+        [Fact]
         public void Dispose_StopsASubscription_EvenFromItsOwnHandler()
         {
             var got = new List<string>();

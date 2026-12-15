@@ -229,9 +229,22 @@ namespace TwitchConnector
         {
             public ChatMessage message;
             public bool notice;
+            public long seq; // arrival number, to tell the backlog (see GameStarted)
             public bool Kept => notice || message.tags.ContainsKey("bits");
         }
         private static readonly LinkedList<Incoming> incoming = new LinkedList<Incoming>();
+        // Arrival numbers: the next message's, and the first one the running game didn't find waiting. Locked with incoming.
+        private static long nextSeq, liveFrom;
+
+        /// <summary>
+        /// A new game is running: everything still waiting is its backlog, which subscriptions with
+        /// <see cref="ChatFilter.SkipBacklog"/> don't get. Main thread, before that game's first dispatch.
+        /// </summary>
+        internal static void GameStarted()
+        {
+            lock (incoming)
+                liveFrom = nextSeq;
+        }
 
         /// <summary>A received chat message or notice, as the settings' debug view lists it.</summary>
         internal struct Received
@@ -421,12 +434,14 @@ namespace TwitchConnector
             while (true)
             {
                 Incoming next;
+                bool backlog;
                 lock (incoming)
                 {
                     if (incoming.Count == 0)
                         return;
                     next = incoming.First.Value;
                     incoming.RemoveFirst();
+                    backlog = next.seq < liveFrom;
                 }
                 ChatMessage message = next.message;
                 delivered++;
@@ -442,7 +457,7 @@ namespace TwitchConnector
                         snapshot = new List<ChatSubscription>(subscriptions); // handlers may (un)subscribe
                 foreach (ChatSubscription subscription in snapshot)
                 {
-                    if (subscription.Disposed || !subscription.Matches(message))
+                    if (subscription.Disposed || (backlog && subscription.SkipsBacklog) || !subscription.Matches(message))
                         continue;
                     try { subscription.handler(message); }
                     catch (Exception e) { Log.Error("[Twitch Connector] A chat subscription handler threw: " + e); }
@@ -734,7 +749,7 @@ namespace TwitchConnector
             }
             lock (incoming)
             {
-                incoming.AddLast(new Incoming { message = message, notice = notice });
+                incoming.AddLast(new Incoming { message = message, notice = notice, seq = nextSeq++ });
                 Trim();
             }
         }
@@ -856,6 +871,11 @@ namespace TwitchConnector
         public IEnumerable<string> Users;
         /// <summary>Leave out messages from bot accounts (<see cref="ChatMessage.IsBot"/>: Twitch's Chat Bot badge, "bot-badge"). On by default.</summary>
         public bool IgnoreBots = true;
+        /// <summary>
+        /// Leave out the backlog: chat that arrived before the running game started (at the main menu, or while it
+        /// loaded), which is otherwise handed over once it runs. Off by default.
+        /// </summary>
+        public bool SkipBacklog;
     }
 
     /// <summary>A <see cref="TwitchChat.Subscribe"/> handler; dispose to stop it.</summary>
@@ -867,6 +887,9 @@ namespace TwitchConnector
         private readonly bool ignoreBots;
         private volatile bool disposed;
 
+        /// <summary>Copied from <see cref="ChatFilter.SkipBacklog"/>.</summary>
+        internal bool SkipsBacklog { get; }
+
         internal ChatSubscription(Action<ChatMessage> handler, ChatFilter filter)
         {
             this.handler = handler;
@@ -875,6 +898,7 @@ namespace TwitchConnector
             var logins = filter?.Users?.Select(u => (u ?? "").Trim().TrimStart('@', '#')).Where(u => u.Length > 0).ToList();
             users = logins != null && logins.Count > 0 ? new HashSet<string>(logins, StringComparer.OrdinalIgnoreCase) : null;
             ignoreBots = filter?.IgnoreBots ?? true;
+            SkipsBacklog = filter?.SkipBacklog ?? false;
         }
 
         public bool Disposed => disposed;

@@ -448,13 +448,22 @@ namespace TwitchConnector
             host.AddComponent<TwitchConnectorUpdater>();
         }
 
+        private static Game dispatchingFor; // the game chat was last handed to
+
         private void Update()
         {
             try
             {
                 TwitchConnectorMod.SaveRefreshedTokens();
                 if (Current.ProgramState == ProgramState.Playing)
+                {
+                    if (Current.Game != dispatchingFor) // a new or loaded game: what's waiting is its backlog
+                    {
+                        dispatchingFor = Current.Game;
+                        TwitchChat.GameStarted();
+                    }
                     TwitchChat.DispatchIncoming();
+                }
             }
             catch (System.Exception e)
             {
