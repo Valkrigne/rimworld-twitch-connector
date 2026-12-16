@@ -55,12 +55,24 @@ namespace TwitchConnector
             }
         }
 
+        /// <summary>The ones of <see cref="Sent"/> that were sent with <see cref="TwitchChat.Announce"/>, oldest first.</summary>
+        public static IReadOnlyList<string> Announced
+        {
+            get
+            {
+                lock (TwitchChat.simulatedAnnounced)
+                    return TwitchChat.simulatedAnnounced.ToArray();
+            }
+        }
+
         public static void ClearSent()
         {
             List<string> sent = TwitchChat.simulatedSent;
             if (sent != null)
                 lock (sent)
                     sent.Clear();
+            lock (TwitchChat.simulatedAnnounced)
+                TwitchChat.simulatedAnnounced.Clear();
         }
 
         /// <summary>Ends the simulated connection and restarts the real one from Twitch Connector's settings.</summary>

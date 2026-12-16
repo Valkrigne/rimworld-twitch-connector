@@ -21,7 +21,14 @@ namespace TwitchConnector
         public const string BakedClientId = "7vz6e1xc4w04genh01j6wmgh1dnh4u";
 
         /// <summary>Read chat and post to it.</summary>
-        public const string Scopes = "chat:read chat:edit";
+        public const string Scopes = "chat:read chat:edit"; // IRC: reading and posting chat
+        // The announcements mode posts through Helix (TwitchHelix): chat messages and announcements.
+        private const string HelixScopes = "user:write:chat moderator:manage:announcements";
+        private const string AnnounceScope = "moderator:manage:announcements";
+
+        /// <summary>The scopes a login asks for in a mode: the announcements mode also asks to post through Helix.</summary>
+        public static string ScopesFor(ConnectionMode mode) =>
+            mode == ConnectionMode.AuthenticatedWithAnnouncements ? Scopes + " " + HelixScopes : Scopes;
 
         private const string DeviceUrl = "https://id.twitch.tv/oauth2/device";
         private const string TokenUrl = "https://id.twitch.tv/oauth2/token";
@@ -35,6 +42,16 @@ namespace TwitchConnector
         {
             // Older Mono defaults can leave TLS 1.2 off; Twitch requires it.
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+        }
+
+        /// <summary>What a valid token says about itself.</summary>
+        public class Account
+        {
+            public string login;
+            public string userId;
+            public string clientId;     // the app the token was made for, which Helix calls must name
+            public bool canSendViaHelix; // has user:write:chat
+            public bool canAnnounce;     // has moderator:manage:announcements
         }
 
         /// <summary>A token pair plus the account it belongs to.</summary>
@@ -74,6 +91,8 @@ namespace TwitchConnector
         private class ValidateResponse
         {
             public string login;
+            public string user_id;
+            public string client_id;
             public string[] scopes;
         }
 
@@ -87,12 +106,12 @@ namespace TwitchConnector
         // ---- Validation and refresh ----
 
         /// <summary>
-        /// The bot account's login if the token is valid and can read and post chat; null if Twitch says the
+        /// The bot account if the token is valid and can read and post chat; null if Twitch says the
         /// token is invalid or expired. Throws <see cref="AuthException"/> when the token lacks the chat scopes
         /// (retrying won't help), and <see cref="IOException"/> or <see cref="WebException"/> for trouble worth
         /// retrying (network errors, Twitch outages, rate limits).
         /// </summary>
-        public static string Validate(string accessToken)
+        public static Account Validate(string accessToken)
         {
             if (string.IsNullOrEmpty(accessToken))
                 return null;
@@ -104,7 +123,14 @@ namespace TwitchConnector
             ValidateResponse response = JsonUtility.FromJson<ValidateResponse>(body);
             if (response.scopes == null || Array.IndexOf(response.scopes, "chat:read") < 0 || Array.IndexOf(response.scopes, "chat:edit") < 0)
                 throw new AuthException("The token can't read and post chat (it needs the chat:read and chat:edit scopes).");
-            return response.login;
+            return new Account
+            {
+                login = response.login,
+                userId = response.user_id,
+                clientId = response.client_id,
+                canSendViaHelix = Array.IndexOf(response.scopes, "user:write:chat") >= 0,
+                canAnnounce = Array.IndexOf(response.scopes, AnnounceScope) >= 0,
+            };
         }
 
         /// <summary>
@@ -160,12 +186,14 @@ namespace TwitchConnector
             public volatile Tokens Result;
             public volatile string Error;
             private volatile bool cancelled;
+            private string scopes;
 
             public bool Finished => Result != null || Error != null || cancelled;
 
-            public static DeviceLogin Start()
+            /// <summary>Starts a login asking for <paramref name="scopes"/> (<see cref="ScopesFor"/>).</summary>
+            public static DeviceLogin Start(string scopes)
             {
-                var login = new DeviceLogin();
+                var login = new DeviceLogin { scopes = scopes };
                 new Thread(login.Run) { IsBackground = true, Name = "TwitchConnector login" }.Start();
                 return login;
             }
@@ -178,7 +206,7 @@ namespace TwitchConnector
                 {
                     if (ClientId.Length == 0)
                         throw new AuthException("Enter your Twitch app's client ID first.");
-                    int status = Request("POST", DeviceUrl, Form("client_id", ClientId, "scopes", Scopes), null, out string body);
+                    int status = Request("POST", DeviceUrl, Form("client_id", ClientId, "scopes", scopes), null, out string body);
                     if (status != 200)
                         throw new AuthException(ErrorText(body, status));
                     DeviceCodeResponse code = JsonUtility.FromJson<DeviceCodeResponse>(body);
@@ -195,13 +223,13 @@ namespace TwitchConnector
                             return;
                         if (DateTime.UtcNow > expires)
                             throw new AuthException("The code expired before it was approved. Try again.");
-                        status = Request("POST", TokenUrl, Form("client_id", ClientId, "scopes", Scopes, "device_code", code.device_code,
+                        status = Request("POST", TokenUrl, Form("client_id", ClientId, "scopes", scopes, "device_code", code.device_code,
                             "grant_type", "urn:ietf:params:oauth:grant-type:device_code"), null, out body);
                         if (status == 200)
                         {
                             TokenResponse token = JsonUtility.FromJson<TokenResponse>(body);
                             Status = "Approved, checking the account...";
-                            string account = Validate(token.access_token) ?? throw new AuthException("Twitch returned a token that doesn't work.");
+                            string account = Validate(token.access_token)?.login ?? throw new AuthException("Twitch returned a token that doesn't work.");
                             Result = new Tokens { access = token.access_token, refresh = token.refresh_token, login = account };
                             return;
                         }
@@ -236,8 +264,12 @@ namespace TwitchConnector
             return sb.ToString();
         }
 
-        /// <summary>Sends a request and returns the HTTP status; the body comes back for errors too.</summary>
-        private static int Request(string method, string url, string form, string authorization, out string body)
+        /// <summary>
+        /// Sends a request and returns the HTTP status; the body comes back for errors too. <paramref name="content"/>
+        /// is a form unless <paramref name="json"/>; <paramref name="clientId"/>, if given, goes in the Client-Id header (Helix).
+        /// </summary>
+        internal static int Request(string method, string url, string content, string authorization, out string body,
+            bool json = false, string clientId = null)
         {
             var request = (HttpWebRequest)WebRequest.Create(url);
             request.Method = method;
@@ -245,10 +277,12 @@ namespace TwitchConnector
             request.ReadWriteTimeout = 15000;
             if (authorization != null)
                 request.Headers[HttpRequestHeader.Authorization] = authorization;
-            if (form != null)
+            if (clientId != null)
+                request.Headers["Client-Id"] = clientId;
+            if (content != null)
             {
-                byte[] bytes = Encoding.UTF8.GetBytes(form);
-                request.ContentType = "application/x-www-form-urlencoded";
+                byte[] bytes = Encoding.UTF8.GetBytes(content);
+                request.ContentType = json ? "application/json" : "application/x-www-form-urlencoded";
                 request.ContentLength = bytes.Length;
                 using (Stream stream = request.GetRequestStream())
                     stream.Write(bytes, 0, bytes.Length);
@@ -276,7 +310,7 @@ namespace TwitchConnector
             catch { return ""; }
         }
 
-        private static string ErrorText(string body, int status)
+        internal static string ErrorText(string body, int status)
         {
             string message = ErrorMessage(body);
             return "Twitch said: " + (message.Length > 0 ? message : "HTTP " + status);

@@ -23,7 +23,7 @@ namespace TwitchConnector
             string channel = TwitchChat.NormalizeChannel(settings.channel);
             if (channel.NullOrEmpty())
                 return "TwitchConnector_ReadoutNoChannel".Translate();
-            return (settings.mode == ConnectionMode.ReadOnly ? "TwitchConnector_ReadoutReadOnly" : "TwitchConnector_Readout").Translate(channel);
+            return (settings.mode.IsBotAccount() ? "TwitchConnector_Readout" : "TwitchConnector_ReadoutReadOnly").Translate(channel);
         }
 
         private static readonly Color Green = new Color(0.45f, 0.9f, 0.45f);

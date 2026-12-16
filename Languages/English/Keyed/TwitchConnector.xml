@@ -8,6 +8,11 @@
   <TwitchConnector_ModeReadOnlyTip>Reads chat anonymously. Nothing to log in to, but mods can't post to chat.</TwitchConnector_ModeReadOnlyTip>
   <TwitchConnector_ModeAuthenticated>Bot account (reads and posts)</TwitchConnector_ModeAuthenticated>
   <TwitchConnector_ModeAuthenticatedTip>Logs in as a Twitch bot account, so mods can also post to chat.</TwitchConnector_ModeAuthenticatedTip>
+  <TwitchConnector_ModeAnnouncements>Bot account with announcements</TwitchConnector_ModeAnnouncements>
+  <TwitchConnector_ModeAnnouncementsTip>Like a bot account, and mods can post some messages as Twitch announcements, highlighted in the channel's accent colour. Twitch only takes announcements from the broadcaster and moderators, and the login must allow them (log in again after choosing this mode). Otherwise they're posted as ordinary chat messages. Posts through Twitch's API, so when the channel's chat settings refuse a message, "Last notice from Twitch" says why.</TwitchConnector_ModeAnnouncementsTip>
+  <TwitchConnector_AnnouncementsLabel>Announcements</TwitchConnector_AnnouncementsLabel>
+  <TwitchConnector_AnnouncementsOn>Posted as announcements</TwitchConnector_AnnouncementsOn>
+  <TwitchConnector_AnnouncementsOff>Posted as chat messages: the login doesn't allow announcements (log out and in again), or Twitch refused one here because the bot isn't a moderator (Reconnect to try again).</TwitchConnector_AnnouncementsOff>
 
   <TwitchConnector_ClientId>Twitch app client ID</TwitchConnector_ClientId>
   <TwitchConnector_ClientIdHint>Register an app at dev.twitch.tv/console: category Chat Bot, client type Public, OAuth redirect URL http://localhost. Paste its client ID here. Only needed for "Log in with Twitch".</TwitchConnector_ClientIdHint>

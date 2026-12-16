@@ -16,6 +16,16 @@ namespace TwitchConnector
     {
         ReadOnly,      // anonymous: reads chat, can't post; no account needed
         Authenticated, // as a bot account: reads and posts
+        AuthenticatedWithAnnouncements, // as a bot account that may also post announcements (TwitchChat.Announce)
+    }
+
+    public static class ConnectionModes
+    {
+        /// <summary>
+        /// A mode that logs in as a bot account and can post (any but read-only), so callers needn't list each one:
+        /// <c>TwitchChat.Mode.IsBotAccount()</c>. To know whether a message can be sent right now, use <see cref="TwitchChat.CanSend"/>.
+        /// </summary>
+        public static bool IsBotAccount(this ConnectionMode mode) => mode != ConnectionMode.ReadOnly;
     }
 
     public enum BotState
@@ -129,16 +139,23 @@ namespace TwitchConnector
         /// <summary>The mode of the running connection (from the settings).</summary>
         public static ConnectionMode Mode => mode;
         private static volatile ConnectionMode mode = ConnectionMode.ReadOnly;
-        /// <summary>True when <see cref="Send"/> can queue messages: Authenticated, enabled, logged in and a channel set.</summary>
+        /// <summary>True when <see cref="Send"/> can queue messages: a bot account mode, enabled, logged in and a channel set.</summary>
         public static bool CanSend
         {
             get
             {
                 BotState now = state;
-                return mode == ConnectionMode.Authenticated &&
+                return mode.IsBotAccount() &&
                     now != BotState.Off && now != BotState.NotLoggedIn && now != BotState.LoginExpired;
             }
         }
+
+        /// <summary>
+        /// Whether <see cref="Announce"/> posts announcements for now: the announcements mode, a login that allows them
+        /// and, so far, Twitch not refusing them in this channel. When false, announcements go out as chat messages.
+        /// </summary>
+        public static bool CanAnnounce => CanSend && canAnnounce;
+        private static volatile bool canAnnounce;
         /// <summary>Human-readable connection status, for display.</summary>
         public static string Status => status;
         /// <summary>The channel the bot is in (lowercase, no "#"), or null when stopped.</summary>
@@ -203,7 +220,16 @@ namespace TwitchConnector
         /// while the bot reconnects, and are sent no faster than Twitch allows. Line breaks become spaces; longer than
         /// 500 characters is cut.
         /// </summary>
-        public static bool Send(string text)
+        public static bool Send(string text) => Queue(text, announce: false);
+
+        /// <summary>
+        /// Like <see cref="Send"/>, but posted as a Twitch announcement (highlighted in the channel's accent colour) when
+        /// it can be: in the "bot account with announcements" mode, with a login that allows them, where the bot is the
+        /// broadcaster or a moderator. Otherwise it goes out as an ordinary chat message (see <see cref="CanAnnounce"/>).
+        /// </summary>
+        public static bool Announce(string text) => Queue(text, announce: true);
+
+        private static bool Queue(string text, bool announce)
         {
             if (string.IsNullOrWhiteSpace(text) || !CanSend || outgoing.Count >= MaxQueued)
                 return false;
@@ -215,15 +241,24 @@ namespace TwitchConnector
             {
                 lock (simulated)
                     simulated.Add(text); // a simulated connection keeps it instead (TwitchChatTesting)
+                if (announce)
+                    lock (simulatedAnnounced)
+                        simulatedAnnounced.Add(text);
                 return true;
             }
-            outgoing.Enqueue(text);
+            outgoing.Enqueue(new Outgoing { text = text, announce = announce });
             return true;
         }
 
         // ---- Internals ----
 
-        private static readonly ConcurrentQueue<string> outgoing = new ConcurrentQueue<string>();
+        private class Outgoing
+        {
+            public string text;
+            public bool announce; // asked to be an announcement
+        }
+
+        private static readonly ConcurrentQueue<Outgoing> outgoing = new ConcurrentQueue<Outgoing>();
         // Chat messages and notices waiting for the main thread, in arrival order. Locked: trimming skips notices and cheers.
         private struct Incoming
         {
@@ -290,6 +325,13 @@ namespace TwitchConnector
             public string refresh;
             public string login;
             public bool readOnly;
+            public bool helix;                      // posts chat messages through Helix (TwitchHelix), not IRC: the announcements mode, if the login allows
+            public bool announcements;              // the announcements mode
+            public bool loginCanAnnounce;           // the token has moderator:manage:announcements
+            public volatile bool announcementsRefused; // Twitch refused one in this channel (e.g. the bot isn't a moderator)
+            public bool CanAnnounce => announcements && loginCanAnnounce && !announcementsRefused;
+            public string userId, clientId;         // the bot's, from validating its token: what Helix calls name
+            public string broadcasterId;            // the channel's user ID, for Helix
             public bool joined, reconnectRequested; // this connection, for counting drops
             public volatile TwitchAuth.Tokens refreshed;
         }
@@ -319,7 +361,7 @@ namespace TwitchConnector
                 SetState(BotState.Off, "Off");
                 return;
             }
-            if (settings.mode == ConnectionMode.ReadOnly)
+            if (!settings.mode.IsBotAccount())
             {
                 if (channel.Length == 0)
                 {
@@ -348,6 +390,7 @@ namespace TwitchConnector
                 access = settings.accessToken,
                 refresh = settings.refreshToken,
                 login = settings.botLogin,
+                announcements = settings.mode == ConnectionMode.AuthenticatedWithAnnouncements,
             });
         }
 
@@ -368,6 +411,9 @@ namespace TwitchConnector
             Session session = current;
             current = null;
             refreshedBy = null;
+            heldBack = null;
+            heldBackFailedOnce = false;
+            canAnnounce = false;
             Channel = null;
             if (session == null)
                 return;
@@ -381,18 +427,23 @@ namespace TwitchConnector
 
         /// <summary>Messages sent while a simulated connection runs, instead of posting them; null when not simulating.</summary>
         internal static volatile List<string> simulatedSent;
+        /// <summary>The ones of <see cref="simulatedSent"/> that were sent with <see cref="Announce"/>. Locked.</summary>
+        internal static readonly List<string> simulatedAnnounced = new List<string>();
 
         /// <summary>Stops any real connection and acts as a connected bot account. Main thread.</summary>
         internal static void BeginSimulation(string channel, string botLogin)
         {
             Stop();
             while (outgoing.TryDequeue(out _)) { } // nothing queued for the real channel goes out later
+            heldBack = null;
             lock (incoming)
                 incoming.Clear();                    // tests see only the chat they inject
             mode = ConnectionMode.Authenticated;
             Channel = NormalizeChannel(channel);
             BotLogin = NormalizeChannel(botLogin);
             simulatedSent = new List<string>();
+            lock (simulatedAnnounced)
+                simulatedAnnounced.Clear();
             SetState(BotState.Connected, "Connected (simulated)");
         }
 
@@ -490,6 +541,15 @@ namespace TwitchConnector
                         ExpireLogin(session);
                         return;
                     }
+                    if ((session.helix || session.CanAnnounce) && session.broadcasterId == null)
+                    {
+                        session.broadcasterId = TwitchHelix.ChannelId(session.access, session.clientId, session.channel);
+                        if (session.broadcasterId == null)
+                        {
+                            SetState(session, BotState.NotLoggedIn, "Twitch has no channel named #" + session.channel);
+                            return;
+                        }
+                    }
                 }
                 catch (TwitchAuth.AuthException e)
                 {
@@ -535,8 +595,8 @@ namespace TwitchConnector
         private static bool EnsureValidToken(Session session)
         {
             SetState(session, BotState.Connecting, "Checking the bot's login...");
-            string login = TwitchAuth.Validate(session.access);
-            if (login == null)
+            TwitchAuth.Account account = TwitchAuth.Validate(session.access);
+            if (account == null)
             {
                 TwitchAuth.Tokens tokens = TwitchAuth.Refresh(session.refresh);
                 if (tokens == null)
@@ -549,11 +609,21 @@ namespace TwitchConnector
                 session.refreshed = tokens;
                 if (!session.stopped)
                     refreshedBy = session;
-                login = TwitchAuth.Validate(tokens.access);
-                if (login == null)
+                account = TwitchAuth.Validate(tokens.access);
+                if (account == null)
                     return false;
             }
+            // The announcements mode posts everything through Helix, which says why a message was refused. A login
+            // without the scope for it (made in another mode, or before this one existed) posts chat over IRC instead.
+            session.helix = session.announcements && account.canSendViaHelix;
+            string login = account.login;
             session.login = login;
+            session.userId = account.userId;
+            session.clientId = account.clientId;
+            session.loginCanAnnounce = account.canAnnounce;
+            lock (stateLock)
+                if (!session.stopped)
+                    canAnnounce = session.CanAnnounce;
             lock (stateLock)
                 if (!session.stopped)
                     BotLogin = login; // a stopped session mustn't name its account over the one that replaced it
@@ -661,10 +731,18 @@ namespace TwitchConnector
             public volatile bool closed;
         }
 
+        /// <summary>
+        /// A message held back when its token stopped working, so the next connection sends it after refreshing the
+        /// token (Twitch's tokens expire every few hours). Only the send thread writes it, and Stop clears it.
+        /// </summary>
+        private static volatile Outgoing heldBack;
+        private static volatile bool heldBackFailedOnce; // a second 401 for it means the token isn't the problem
+
         private static void SendLoop(Session session, ConnectionFlag connection, Action<string> write)
         {
             var sent = new Queue<DateTime>();
             DateTime lastValidated = DateTime.UtcNow;
+            Outgoing pending = null; // taken from the queue, not sent yet
             try
             {
                 while (!session.stopped && !connection.closed)
@@ -672,9 +750,19 @@ namespace TwitchConnector
                     DateTime now = DateTime.UtcNow;
                     while (sent.Count > 0 && now - sent.Peek() > RateLimitWindow)
                         sent.Dequeue();
-                    if (state == BotState.Connected && sent.Count < RateLimitCount && outgoing.TryDequeue(out string text))
+                    if (pending == null && heldBack != null)
                     {
-                        write("PRIVMSG #" + session.channel + " :" + text);
+                        pending = heldBack;
+                        heldBack = null;
+                    }
+                    if (state == BotState.Connected && sent.Count < RateLimitCount && (pending != null || outgoing.TryDequeue(out pending)))
+                    {
+                        if (!SendOne(session, connection, write, pending))
+                        {
+                            pending = null; // held back for the next connection
+                            return;
+                        }
+                        pending = null;
                         sent.Enqueue(now);
                         continue;
                     }
@@ -687,7 +775,7 @@ namespace TwitchConnector
                         bool checkedOk = false;
                         try
                         {
-                            login = TwitchAuth.Validate(session.access);
+                            login = TwitchAuth.Validate(session.access)?.login;
                             checkedOk = true;
                         }
                         catch { }
@@ -705,6 +793,95 @@ namespace TwitchConnector
             {
                 // Write failures mean the connection is going down; the reader notices and reconnects.
             }
+            finally
+            {
+                if (pending != null && !session.stopped)
+                    heldBack = pending; // taken from the queue but not sent: the next connection sends it
+            }
+        }
+
+        /// <summary>
+        /// Posts one message: as an announcement if it asks to be one and the bot may (else, or if Twitch refuses it,
+        /// as an ordinary chat message), then over IRC or Helix as the settings say. False when it's held back for the
+        /// next connection.
+        /// </summary>
+        private static bool SendOne(Session session, ConnectionFlag connection, Action<string> write, Outgoing message)
+        {
+            if (message.announce && session.CanAnnounce)
+            {
+                switch (SendViaHelix(session, connection, message, announce: true, out string problem))
+                {
+                    case HelixOutcome.Sent:
+                        return true;
+                    case HelixOutcome.HeldBack:
+                        return false;
+                    default: // Refused, e.g. the bot isn't a moderator here: stop trying for this session
+                        session.announcementsRefused = true;
+                        lock (stateLock)
+                            if (!session.stopped)
+                                canAnnounce = false;
+                        LastNotice = "Announcements refused, so sent as chat messages. " + problem;
+                        break;
+                }
+            }
+            if (!session.helix)
+            {
+                write("PRIVMSG #" + session.channel + " :" + message.text);
+                return true;
+            }
+            switch (SendViaHelix(session, connection, message, announce: false, out string refused))
+            {
+                case HelixOutcome.HeldBack:
+                    return false;
+                case HelixOutcome.Refused:
+                    LastNotice = refused;
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        private enum HelixOutcome { Sent, Refused, HeldBack }
+
+        /// <summary>
+        /// Posts one message through Helix, retrying while Twitch asks to wait. HeldBack when the token stopped
+        /// working (so this closes the connection, and the reconnect refreshes the token and sends it), or the
+        /// connection went down meanwhile. Refused, with why in <paramref name="problem"/>, when Twitch won't take it.
+        /// </summary>
+        private static HelixOutcome SendViaHelix(Session session, ConnectionFlag connection, Outgoing message, bool announce, out string problem)
+        {
+            problem = null;
+            while (!session.stopped && !connection.closed)
+            {
+                TwitchHelix.SendResult result = TwitchHelix.Send(session.access, session.clientId, session.broadcasterId, session.userId,
+                    message.text, announce, out problem);
+                switch (result)
+                {
+                    case TwitchHelix.SendResult.Sent:
+                        heldBackFailedOnce = false;
+                        return HelixOutcome.Sent;
+                    case TwitchHelix.SendResult.Dropped:
+                        heldBackFailedOnce = false;
+                        return HelixOutcome.Refused;
+                    case TwitchHelix.SendResult.Unauthorized when !heldBackFailedOnce:
+                        heldBack = message;
+                        heldBackFailedOnce = true;
+                        session.access = null; // the reconnect validates, and refreshes or expires the login
+                        try { session.tcp?.Close(); } catch { }
+                        return HelixOutcome.HeldBack;
+                    case TwitchHelix.SendResult.Unauthorized:
+                        heldBackFailedOnce = false;
+                        return HelixOutcome.Refused; // refused even with a fresh token: give up on this one
+                    default: // RetryLater
+                        LastNotice = problem;
+                        for (int waited = 0; waited < 5000 && !session.stopped && !connection.closed; waited += 250)
+                            Thread.Sleep(250);
+                        break;
+                }
+            }
+            if (!session.stopped)
+                heldBack = message; // the connection went down while retrying
+            return HelixOutcome.HeldBack;
         }
 
         /// <summary>A PRIVMSG (chat message) or USERNOTICE line, for the main thread.</summary>

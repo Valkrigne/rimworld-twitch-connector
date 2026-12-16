@@ -224,6 +224,41 @@ namespace TwitchConnector.Tests
         }
 
         [Fact]
+        public void Simulated_AnnounceIsSentAndMarked()
+        {
+            TwitchChat.BeginSimulation("chan", "bot");
+            Assert.True(TwitchChat.Send("plain"));
+            Assert.True(TwitchChat.Announce("  big\nnews  "));
+            Assert.Equal(new[] { "plain", "big news" }, TwitchChat.simulatedSent);
+            Assert.Equal(new[] { "big news" }, TwitchChat.simulatedAnnounced);
+            Assert.False(TwitchChat.CanAnnounce); // no login allowing them: announcements go out as chat messages
+        }
+
+        [Fact]
+        public void Announce_FailsWhenNotConnected()
+        {
+            Assert.False(TwitchChat.Announce("hello"));
+        }
+
+        [Fact]
+        public void IsBotAccount_CoversBothBotModes()
+        {
+            Assert.False(ConnectionMode.ReadOnly.IsBotAccount());
+            Assert.True(ConnectionMode.Authenticated.IsBotAccount());
+            Assert.True(ConnectionMode.AuthenticatedWithAnnouncements.IsBotAccount());
+        }
+
+        [Fact]
+        public void LoginScopes_AskForAnnouncementsOnlyInThatMode()
+        {
+            Assert.DoesNotContain("moderator:manage:announcements", TwitchAuth.ScopesFor(ConnectionMode.Authenticated));
+            Assert.Contains("moderator:manage:announcements", TwitchAuth.ScopesFor(ConnectionMode.AuthenticatedWithAnnouncements));
+            Assert.Contains("chat:edit", TwitchAuth.ScopesFor(ConnectionMode.AuthenticatedWithAnnouncements));
+            Assert.Contains("user:write:chat", TwitchAuth.ScopesFor(ConnectionMode.AuthenticatedWithAnnouncements));
+            Assert.DoesNotContain("user:write:chat", TwitchAuth.ScopesFor(ConnectionMode.Authenticated));
+        }
+
+        [Fact]
         public void Send_PutsLineBreaksOnOneLine()
         {
             TwitchChat.BeginSimulation("chan", "bot");

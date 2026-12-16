@@ -97,7 +97,7 @@ namespace TwitchConnector
                 {
                     try
                     {
-                        string account = TwitchAuth.Validate(token);
+                        string account = TwitchAuth.Validate(token)?.login;
                         if (account == null)
                             error = "TwitchConnector_TokenInvalid".Translate();
                         else
@@ -126,8 +126,9 @@ namespace TwitchConnector
             Section(list, "TwitchConnector_SectionMode");
             ModeRow(list, ConnectionMode.ReadOnly, "TwitchConnector_ModeReadOnly", "TwitchConnector_ModeReadOnlyTip");
             ModeRow(list, ConnectionMode.Authenticated, "TwitchConnector_ModeAuthenticated", "TwitchConnector_ModeAuthenticatedTip");
+            ModeRow(list, ConnectionMode.AuthenticatedWithAnnouncements, "TwitchConnector_ModeAnnouncements", "TwitchConnector_ModeAnnouncementsTip");
 
-            bool bot = Settings.mode == ConnectionMode.Authenticated;
+            bool bot = Settings.mode.IsBotAccount();
             Section(list, "TwitchConnector_SectionBot", bot ? null : "TwitchConnector_NeedsBotMode");
             SetDisabled(!bot); // shown greyed out in read-only mode, so it's clear what bot mode adds
             DoAuthentication(list);
@@ -137,6 +138,9 @@ namespace TwitchConnector
             ValueRow(list, "TwitchConnector_StatusLabel".Translate(), TwitchChat.Status);
             ValueRow(list, "TwitchConnector_MessagesLabel".Translate(),
                 "TwitchConnector_MessageCounts".Translate(TwitchChat.ReceivedCount, TwitchChat.DeliveredCount));
+            if (Settings.mode == ConnectionMode.AuthenticatedWithAnnouncements && TwitchChat.IsConnected)
+                ValueRow(list, "TwitchConnector_AnnouncementsLabel".Translate(), (TwitchChat.CanAnnounce
+                    ? "TwitchConnector_AnnouncementsOn" : "TwitchConnector_AnnouncementsOff").Translate());
             if (!TwitchChat.LastNotice.NullOrEmpty())
                 ValueRow(list, "TwitchConnector_LastNoticeLabel".Translate(), TwitchChat.LastNotice);
             if (Widgets.ButtonText(FormRow(list, ""), "TwitchConnector_Reconnect".Translate()))
@@ -288,7 +292,7 @@ namespace TwitchConnector
             if (Button(FormRow(list, "TwitchConnector_LogInHint".Translate()), "TwitchConnector_LogIn".Translate()))
             {
                 authMessage = null;
-                deviceLogin = TwitchAuth.DeviceLogin.Start();
+                deviceLogin = TwitchAuth.DeviceLogin.Start(TwitchAuth.ScopesFor(Settings.mode));
             }
             if (Button(FormRow(list, "TwitchConnector_UseTokenHint".Translate()), "TwitchConnector_UseToken".Translate()))
             {
