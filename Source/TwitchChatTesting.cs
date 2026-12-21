@@ -39,6 +39,45 @@ namespace TwitchConnector
         /// </summary>
         public static void Inject(ChatMessage message) => Enqueue(message, notice: false);
 
+        /// <summary>
+        /// A made-up Twitch user ID for a chatter's login, the same every time, so test chat and test data (such as a
+        /// colonist linked to a chatter) agree on who they are.
+        /// </summary>
+        public static string UserIdFor(string login) => "test-" + (login ?? "").Trim().ToLowerInvariant();
+
+        /// <summary>A chatter a mod knows about (e.g. one linked to a colonist), to pick in the simulated message tool.</summary>
+        public struct KnownChatter
+        {
+            public string userId;
+            public string login;
+            public string label; // what the list shows, e.g. "alice: colonist Alice"
+        }
+
+        private static readonly List<Func<IEnumerable<KnownChatter>>> chatterSources = new List<Func<IEnumerable<KnownChatter>>>();
+
+        /// <summary>
+        /// Lets the "[DEV] simulated twitch message" tool offer a mod's chatters. <paramref name="source"/> is asked each
+        /// time the list opens, on the main thread. Call once, e.g. from the mod's constructor.
+        /// </summary>
+        public static void AddChatterSource(Func<IEnumerable<KnownChatter>> source)
+        {
+            if (source == null)
+                throw new ArgumentNullException(nameof(source));
+            chatterSources.Add(source);
+        }
+
+        /// <summary>Every source's chatters; a source that fails is logged and skipped.</summary>
+        internal static List<KnownChatter> KnownChatters()
+        {
+            var all = new List<KnownChatter>();
+            foreach (Func<IEnumerable<KnownChatter>> source in chatterSources)
+            {
+                try { all.AddRange(source() ?? Array.Empty<KnownChatter>()); }
+                catch (Exception e) { Log.Error("[Twitch Connector] A chatter source threw: " + e); }
+            }
+            return all;
+        }
+
         /// <summary>Queues a USERNOTICE (sub, raid, ...) for <see cref="TwitchChat.UserNoticeReceived"/>, like <see cref="Inject"/>.</summary>
         public static void InjectNotice(ChatMessage notice) => Enqueue(notice, notice: true);
 

@@ -175,6 +175,56 @@ namespace TwitchConnector.Tests
         }
 
         [Fact]
+        public void SubscribingFromAHandler_GetsTheRestOfTheSameBatch()
+        {
+            var late = new List<string>();
+            bool added = false;
+            Subscribe(m =>
+            {
+                if (!added)
+                {
+                    added = true;
+                    Subscribe(x => late.Add(x.text));
+                }
+            });
+            TwitchChat.Enqueue(Chat("first"), notice: false);
+            TwitchChat.Enqueue(Chat("second"), notice: false);
+            TwitchChat.DispatchIncoming(); // one call: the new subscription still gets "second"
+            Assert.Equal(new[] { "second" }, late);
+        }
+
+        [Fact]
+        public void Dispatch_StopsAtItsTimeBudget_AndLeavesTheRestForLater()
+        {
+            for (int i = 0; i < 3; i++)
+                TwitchChat.Enqueue(Chat("m" + i), notice: i == 1);
+            TwitchChat.DispatchIncoming(budgetMs: 0); // always at least one message
+            Assert.Equal(new[] { "chat:m0" }, received);
+            Assert.Equal(2, TwitchChat.WaitingCount);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(new[] { "chat:m0", "notice:m1", "chat:m2" }, received);
+        }
+
+        [Fact]
+        public void EventHandlers_AddAndRemoveLikeAPlainEvent()
+        {
+            var calls = new List<string>();
+            Action<ChatMessage> a = m => calls.Add("a"), b = m => calls.Add("b");
+            TwitchChat.MessageReceived += a;
+            TwitchChat.MessageReceived += b;
+            TwitchChat.MessageReceived += a;
+            TwitchChat.MessageReceived -= a; // the last one added goes
+            TwitchChat.Enqueue(Chat("x"), notice: false);
+            TwitchChat.DispatchIncoming();
+            TwitchChat.MessageReceived -= a;
+            TwitchChat.MessageReceived -= b;
+            TwitchChat.MessageReceived -= b; // not there any more: does nothing
+            TwitchChat.Enqueue(Chat("y"), notice: false);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(new[] { "a", "b" }, calls);
+        }
+
+        [Fact]
         public void Subscribe_NeedsAHandler() => Assert.Throws<ArgumentNullException>(() => TwitchChat.Subscribe(null));
 
         // ---- Waiting outside a game ----
@@ -200,6 +250,16 @@ namespace TwitchConnector.Tests
             TwitchChat.DispatchIncoming();
             Assert.Equal(500, received.Count);
             Assert.Equal(new[] { "notice:sub", "chat:Cheer100", "chat:m102" }, received.Take(3));
+        }
+
+        [Fact]
+        public void OverflowingQueue_DropsTheOldestNotice_PastTheHardLimit()
+        {
+            for (int i = 0; i < 10001; i++)
+                TwitchChat.Enqueue(Chat("s" + i), notice: true);
+            Assert.Equal(10000, TwitchChat.WaitingCount);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal("notice:s1", received[0]);
         }
 
         // ---- Sending ----

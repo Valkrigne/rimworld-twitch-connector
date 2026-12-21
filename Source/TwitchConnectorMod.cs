@@ -453,6 +453,7 @@ namespace TwitchConnector
         }
 
         private static Game dispatchingFor; // the game chat was last handed to
+        private const int DispatchBudgetMs = 4; // of each frame, at most, for handing chat to mods
 
         private void Update()
         {
@@ -466,7 +467,7 @@ namespace TwitchConnector
                         dispatchingFor = Current.Game;
                         TwitchChat.GameStarted();
                     }
-                    TwitchChat.DispatchIncoming();
+                    TwitchChat.DispatchIncoming(DispatchBudgetMs); // a big backlog goes out over several frames
                 }
             }
             catch (System.Exception e)

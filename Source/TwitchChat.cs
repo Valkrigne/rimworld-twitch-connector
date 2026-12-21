@@ -166,7 +166,11 @@ namespace TwitchConnector
         public static volatile string LastNotice;
 
         /// <summary>Every chat message from the channel, raised on the main thread while a game is running.</summary>
-        public static event Action<ChatMessage> MessageReceived;
+        public static event Action<ChatMessage> MessageReceived
+        {
+            add { lock (handlersLock) messageHandlers = With(messageHandlers, value); }
+            remove { lock (handlersLock) messageHandlers = Without(messageHandlers, value); }
+        }
 
         /// <summary>
         /// Twitch's USERNOTICE events: subs, resubs, gift subs, raids, announcements, ... Raised on the main thread while
@@ -175,7 +179,26 @@ namespace TwitchConnector
         /// <c>msg-param-*</c> tags carry its details. Unlike ordinary chat, notices (and cheers: chat messages with a
         /// "bits" tag) are kept while no game is running, and delivered once one is.
         /// </summary>
-        public static event Action<ChatMessage> UserNoticeReceived;
+        public static event Action<ChatMessage> UserNoticeReceived
+        {
+            add { lock (handlersLock) noticeHandlers = With(noticeHandlers, value); }
+            remove { lock (handlersLock) noticeHandlers = Without(noticeHandlers, value); }
+        }
+
+        // Each event's handlers, replaced (never changed) when one is added or removed, so raising needs no copy. Locked by handlersLock.
+        private static volatile Action<ChatMessage>[] messageHandlers = new Action<ChatMessage>[0];
+        private static volatile Action<ChatMessage>[] noticeHandlers = new Action<ChatMessage>[0];
+        private static readonly object handlersLock = new object();
+
+        private static Action<ChatMessage>[] With(Action<ChatMessage>[] handlers, Action<ChatMessage> handler) =>
+            handler == null ? handlers : handlers.Concat(handler.GetInvocationList().Cast<Action<ChatMessage>>()).ToArray();
+
+        /// <summary>Without the last match of <paramref name="handler"/>, as removing from a plain event does.</summary>
+        private static Action<ChatMessage>[] Without(Action<ChatMessage>[] handlers, Action<ChatMessage> handler)
+        {
+            Delegate remaining = Delegate.Remove(handlers.Length == 0 ? null : Delegate.Combine(handlers), handler);
+            return remaining == null ? new Action<ChatMessage>[0] : remaining.GetInvocationList().Cast<Action<ChatMessage>>().ToArray();
+        }
 
         /// <summary>
         /// Times an established connection dropped unexpectedly (not a restart from the settings, nor Twitch's own
@@ -202,17 +225,22 @@ namespace TwitchConnector
                 throw new ArgumentNullException(nameof(handler));
             var subscription = new ChatSubscription(handler, filter);
             lock (subscriptions)
+            {
                 subscriptions.Add(subscription);
+                subscriptionsVersion++;
+            }
             return subscription;
         }
 
         internal static void Unsubscribe(ChatSubscription subscription)
         {
             lock (subscriptions)
-                subscriptions.Remove(subscription);
+                if (subscriptions.Remove(subscription))
+                    subscriptionsVersion++;
         }
 
         private static readonly List<ChatSubscription> subscriptions = new List<ChatSubscription>();
+        private static volatile int subscriptionsVersion; // changes with the list, so dispatch knows to copy it again. Written under its lock.
 
         /// <summary>
         /// Queues a message for the channel. Returns false if it can't be sent (<see cref="CanSend"/> is false:
@@ -231,7 +259,7 @@ namespace TwitchConnector
 
         private static bool Queue(string text, bool announce)
         {
-            if (string.IsNullOrWhiteSpace(text) || !CanSend || outgoing.Count >= MaxQueued)
+            if (string.IsNullOrWhiteSpace(text) || !CanSend)
                 return false;
             text = text.Replace("\r", " ").Replace("\n", " ").Trim();
             if (text.Length > MaxMessageLength)
@@ -246,7 +274,12 @@ namespace TwitchConnector
                         simulatedAnnounced.Add(text);
                 return true;
             }
-            outgoing.Enqueue(new Outgoing { text = text, announce = announce });
+            lock (outgoing) // the limit is checked and kept together, whatever thread sends
+            {
+                if (outgoing.Count >= MaxQueued)
+                    return false;
+                outgoing.Enqueue(new Outgoing { text = text, announce = announce });
+            }
             return true;
         }
 
@@ -259,7 +292,8 @@ namespace TwitchConnector
         }
 
         private static readonly ConcurrentQueue<Outgoing> outgoing = new ConcurrentQueue<Outgoing>();
-        // Chat messages and notices waiting for the main thread, in arrival order. Locked: trimming skips notices and cheers.
+        // Chat messages and notices waiting for the main thread. Ordinary chat and kept messages (notices and cheers)
+        // wait apart, so trimming drops the oldest ordinary one at once; dispatch takes whichever arrived first. Locked by incomingLock.
         private struct Incoming
         {
             public ChatMessage message;
@@ -267,8 +301,10 @@ namespace TwitchConnector
             public long seq; // arrival number, to tell the backlog (see GameStarted)
             public bool Kept => notice || message.tags.ContainsKey("bits");
         }
-        private static readonly LinkedList<Incoming> incoming = new LinkedList<Incoming>();
-        // Arrival numbers: the next message's, and the first one the running game didn't find waiting. Locked with incoming.
+        private static readonly Queue<Incoming> ordinary = new Queue<Incoming>();
+        private static readonly Queue<Incoming> kept = new Queue<Incoming>();
+        private static readonly object incomingLock = new object();
+        // Arrival numbers: the next message's, and the first one the running game didn't find waiting. Locked by incomingLock.
         private static long nextSeq, liveFrom;
 
         /// <summary>
@@ -277,7 +313,7 @@ namespace TwitchConnector
         /// </summary>
         internal static void GameStarted()
         {
-            lock (incoming)
+            lock (incomingLock)
                 liveFrom = nextSeq;
         }
 
@@ -304,7 +340,7 @@ namespace TwitchConnector
         /// <summary>Messages received and not yet handed to mods (they wait for a game to be running).</summary>
         internal static int WaitingCount
         {
-            get { lock (incoming) return incoming.Count; }
+            get { lock (incomingLock) return ordinary.Count + kept.Count; }
         }
 
         private static volatile Session current;
@@ -321,7 +357,7 @@ namespace TwitchConnector
             public volatile bool stopped;
             public volatile TcpClient tcp;
             public string channel;
-            public string access;
+            public volatile string access; // read and cleared by the reader, sender and validation threads
             public string refresh;
             public string login;
             public bool readOnly;
@@ -334,6 +370,13 @@ namespace TwitchConnector
             public string broadcasterId;            // the channel's user ID, for Helix
             public bool joined, reconnectRequested; // this connection, for counting drops
             public volatile TwitchAuth.Tokens refreshed;
+            /// <summary>
+            /// A message held back when its token stopped working, so this session's next connection sends it after
+            /// refreshing the token (Twitch's tokens expire every few hours). Kept with the session, so a stopped one's
+            /// message can never go out on the connection that replaced it.
+            /// </summary>
+            public volatile Outgoing heldBack;
+            public volatile bool heldBackFailedOnce; // a second 401 for it means the token isn't the problem
         }
 
         /// <summary>Tokens the running session refreshed and nobody saved yet, or null. Main thread.</summary>
@@ -411,8 +454,6 @@ namespace TwitchConnector
             Session session = current;
             current = null;
             refreshedBy = null;
-            heldBack = null;
-            heldBackFailedOnce = false;
             canAnnounce = false;
             Channel = null;
             if (session == null)
@@ -434,10 +475,13 @@ namespace TwitchConnector
         internal static void BeginSimulation(string channel, string botLogin)
         {
             Stop();
-            while (outgoing.TryDequeue(out _)) { } // nothing queued for the real channel goes out later
-            heldBack = null;
-            lock (incoming)
-                incoming.Clear();                    // tests see only the chat they inject
+            lock (outgoing)
+                while (outgoing.TryDequeue(out _)) { } // nothing queued for the real channel goes out later
+            lock (incomingLock)
+            {
+                ordinary.Clear();                    // tests see only the chat they inject
+                kept.Clear();
+            }
             mode = ConnectionMode.Authenticated;
             Channel = NormalizeChannel(channel);
             BotLogin = NormalizeChannel(botLogin);
@@ -477,51 +521,59 @@ namespace TwitchConnector
 
         /// <summary>
         /// Raises <see cref="MessageReceived"/> and matching subscriptions for queued chat messages, and
-        /// <see cref="UserNoticeReceived"/> for notices. Main thread only.
+        /// <see cref="UserNoticeReceived"/> for notices, in arrival order. Stops once <paramref name="budgetMs"/> has
+        /// passed (after at least one message), leaving the rest for the next call, so a big backlog can't freeze a
+        /// frame. Main thread only.
         /// </summary>
-        internal static void DispatchIncoming()
+        internal static void DispatchIncoming(int budgetMs = int.MaxValue)
         {
             List<ChatSubscription> snapshot = null;
+            int snapshotVersion = 0;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             while (true)
             {
                 Incoming next;
                 bool backlog;
-                lock (incoming)
+                lock (incomingLock)
                 {
-                    if (incoming.Count == 0)
+                    Queue<Incoming> from = ordinary.Count == 0 ? kept
+                        : kept.Count == 0 || ordinary.Peek().seq < kept.Peek().seq ? ordinary : kept;
+                    if (from.Count == 0)
                         return;
-                    next = incoming.First.Value;
-                    incoming.RemoveFirst();
+                    next = from.Dequeue();
                     backlog = next.seq < liveFrom;
                 }
                 ChatMessage message = next.message;
                 delivered++;
                 if (next.notice)
+                    Raise(noticeHandlers, message, "UserNoticeReceived");
+                else
                 {
-                    Raise(UserNoticeReceived, message, "UserNoticeReceived");
-                    continue;
+                    Raise(messageHandlers, message, "MessageReceived");
+                    int version = subscriptionsVersion;
+                    if (snapshot == null || version != snapshotVersion) // handlers may (un)subscribe
+                        lock (subscriptions)
+                        {
+                            snapshot = new List<ChatSubscription>(subscriptions);
+                            snapshotVersion = subscriptionsVersion;
+                        }
+                    foreach (ChatSubscription subscription in snapshot)
+                    {
+                        if (subscription.Disposed || (backlog && subscription.SkipsBacklog) || !subscription.Matches(message))
+                            continue;
+                        try { subscription.handler(message); }
+                        catch (Exception e) { Log.Error("[Twitch Connector] A chat subscription handler threw: " + e); }
+                    }
                 }
-                Raise(MessageReceived, message, "MessageReceived");
-
-                if (snapshot == null)
-                    lock (subscriptions)
-                        snapshot = new List<ChatSubscription>(subscriptions); // handlers may (un)subscribe
-                foreach (ChatSubscription subscription in snapshot)
-                {
-                    if (subscription.Disposed || (backlog && subscription.SkipsBacklog) || !subscription.Matches(message))
-                        continue;
-                    try { subscription.handler(message); }
-                    catch (Exception e) { Log.Error("[Twitch Connector] A chat subscription handler threw: " + e); }
-                }
+                if (clock.ElapsedMilliseconds >= budgetMs)
+                    return;
             }
         }
 
-        private static void Raise(Action<ChatMessage> handlers, ChatMessage message, string name)
+        private static void Raise(Action<ChatMessage>[] handlers, ChatMessage message, string name)
         {
-            if (handlers == null)
-                return;
             // One broken subscriber mustn't stop the others.
-            foreach (Action<ChatMessage> handler in handlers.GetInvocationList())
+            foreach (Action<ChatMessage> handler in handlers)
             {
                 try { handler(message); }
                 catch (Exception e) { Log.Error("[Twitch Connector] A " + name + " handler threw: " + e); }
@@ -729,13 +781,6 @@ namespace TwitchConnector
             public Action<string> write;
         }
 
-        /// <summary>
-        /// A message held back when its token stopped working, so the next connection sends it after refreshing the
-        /// token (Twitch's tokens expire every few hours). Only the send thread writes it, and Stop clears it.
-        /// </summary>
-        private static volatile Outgoing heldBack;
-        private static volatile bool heldBackFailedOnce; // a second 401 for it means the token isn't the problem
-
         private static void SendLoop(Session session, Connection connection)
         {
             var sent = new Queue<DateTime>();
@@ -748,12 +793,12 @@ namespace TwitchConnector
                     DateTime now = DateTime.UtcNow;
                     while (sent.Count > 0 && now - sent.Peek() > RateLimitWindow)
                         sent.Dequeue();
-                    if (pending == null && heldBack != null)
+                    if (pending == null && session.heldBack != null)
                     {
-                        pending = heldBack;
-                        heldBack = null;
+                        pending = session.heldBack;
+                        session.heldBack = null;
                     }
-                    if (state == BotState.Connected && sent.Count < RateLimitCount && (pending != null || outgoing.TryDequeue(out pending)))
+                    if (state == BotState.Connected && sent.Count < RateLimitCount && (pending != null || TakeOutgoing(out pending)))
                     {
                         if (!SendOne(session, connection, pending))
                         {
@@ -793,9 +838,15 @@ namespace TwitchConnector
             }
             finally
             {
-                if (pending != null && !session.stopped)
-                    heldBack = pending; // taken from the queue but not sent: the next connection sends it
+                if (pending != null)
+                    session.heldBack = pending; // taken from the queue but not sent: this session's next connection sends it
             }
+        }
+
+        private static bool TakeOutgoing(out Outgoing message)
+        {
+            lock (outgoing)
+                return outgoing.TryDequeue(out message);
         }
 
         /// <summary>
@@ -873,9 +924,11 @@ namespace TwitchConnector
                 if (recent.Count > RecentCount)
                     recent.Dequeue();
             }
-            lock (incoming)
+            var item = new Incoming { message = message, notice = notice };
+            lock (incomingLock)
             {
-                incoming.AddLast(new Incoming { message = message, notice = notice, seq = nextSeq++ });
+                item.seq = nextSeq++;
+                (item.Kept ? kept : ordinary).Enqueue(item);
                 Trim();
             }
         }
@@ -886,16 +939,13 @@ namespace TwitchConnector
         /// </summary>
         private static void Trim()
         {
-            if (incoming.Count <= MaxIncoming)
+            int count = ordinary.Count + kept.Count;
+            if (count <= MaxIncoming)
                 return;
-            for (LinkedListNode<Incoming> node = incoming.First; node != null; node = node.Next)
-                if (!node.Value.Kept)
-                {
-                    incoming.Remove(node);
-                    return;
-                }
-            if (incoming.Count > MaxKept)
-                incoming.RemoveFirst();
+            if (ordinary.Count > 0)
+                ordinary.Dequeue();
+            else if (count > MaxKept)
+                kept.Dequeue();
         }
 
         // ---- IRC parsing ----

@@ -33,19 +33,19 @@ namespace TwitchConnector
                     switch (result)
                     {
                         case TwitchHelix.SendResult.Sent:
-                            heldBackFailedOnce = false;
+                            session.heldBackFailedOnce = false;
                             return SendOutcome.Sent;
                         case TwitchHelix.SendResult.Dropped:
-                            heldBackFailedOnce = false;
+                            session.heldBackFailedOnce = false;
                             return SendOutcome.Refused;
-                        case TwitchHelix.SendResult.Unauthorized when !heldBackFailedOnce:
-                            heldBack = message;
-                            heldBackFailedOnce = true;
+                        case TwitchHelix.SendResult.Unauthorized when !session.heldBackFailedOnce:
+                            session.heldBack = message;
+                            session.heldBackFailedOnce = true;
                             session.access = null; // the reconnect validates, and refreshes or expires the login
                             try { session.tcp?.Close(); } catch { }
                             return SendOutcome.HeldBack;
                         case TwitchHelix.SendResult.Unauthorized:
-                            heldBackFailedOnce = false;
+                            session.heldBackFailedOnce = false;
                             return SendOutcome.Refused; // refused even with a fresh token: give up on this one
                         default: // RetryLater
                             LastNotice = problem;
@@ -54,8 +54,7 @@ namespace TwitchConnector
                             break;
                     }
                 }
-                if (!session.stopped)
-                    heldBack = message; // the connection went down while retrying
+                session.heldBack = message; // the connection went down while retrying: this session's next connection sends it
                 return SendOutcome.HeldBack;
             }
         }
