@@ -117,7 +117,7 @@ namespace TwitchConnector
     /// The connection runs on background threads; <see cref="MessageReceived"/> and subscriptions are called on
     /// the main thread while a game is running.
     /// </summary>
-    public static class TwitchChat
+    public static partial class TwitchChat
     {
         private const string Host = "irc.chat.twitch.tv";
         private const int Port = 6697;
@@ -325,7 +325,7 @@ namespace TwitchConnector
             public string refresh;
             public string login;
             public bool readOnly;
-            public bool helix;                      // posts chat messages through Helix (TwitchHelix), not IRC: the announcements mode, if the login allows
+            public ChatSender chat = Irc;           // posts chat messages: Helix in the announcements mode, if the login allows, else IRC
             public bool announcements;              // the announcements mode
             public bool loginCanAnnounce;           // the token has moderator:manage:announcements
             public volatile bool announcementsRefused; // Twitch refused one in this channel (e.g. the bot isn't a moderator)
@@ -541,14 +541,10 @@ namespace TwitchConnector
                         ExpireLogin(session);
                         return;
                     }
-                    if ((session.helix || session.CanAnnounce) && session.broadcasterId == null)
+                    if (!session.chat.Prepare(session) || (session.CanAnnounce && !Announcements.Prepare(session)))
                     {
-                        session.broadcasterId = TwitchHelix.ChannelId(session.access, session.clientId, session.channel);
-                        if (session.broadcasterId == null)
-                        {
-                            SetState(session, BotState.NotLoggedIn, "Twitch has no channel named #" + session.channel);
-                            return;
-                        }
+                        SetState(session, BotState.NotLoggedIn, "Twitch has no channel named #" + session.channel);
+                        return;
                     }
                 }
                 catch (TwitchAuth.AuthException e)
@@ -615,7 +611,7 @@ namespace TwitchConnector
             }
             // The announcements mode posts everything through Helix, which says why a message was refused. A login
             // without the scope for it (made in another mode, or before this one existed) posts chat over IRC instead.
-            session.helix = session.announcements && account.canSendViaHelix;
+            session.chat = session.announcements && account.canSendViaHelix ? HelixChat : Irc;
             string login = account.login;
             session.login = login;
             session.userId = account.userId;
@@ -676,9 +672,9 @@ namespace TwitchConnector
 
                     // Sending runs beside the reader: outgoing messages, rate limit and hourly validation.
                     // Read-only sends nothing and has no token to validate.
-                    var connection = new ConnectionFlag();
+                    var connection = new Connection { write = Write };
                     if (!session.readOnly)
-                        new Thread(() => SendLoop(session, connection, Write)) { IsBackground = true, Name = "TwitchConnector send" }.Start();
+                        new Thread(() => SendLoop(session, connection)) { IsBackground = true, Name = "TwitchConnector send" }.Start();
                     try
                     {
                         string line;
@@ -726,9 +722,11 @@ namespace TwitchConnector
             return false;
         }
 
-        private class ConnectionFlag
+        /// <summary>One IRC connection, as the send thread sees it: a way to write lines, and whether it has dropped.</summary>
+        private class Connection
         {
             public volatile bool closed;
+            public Action<string> write;
         }
 
         /// <summary>
@@ -738,7 +736,7 @@ namespace TwitchConnector
         private static volatile Outgoing heldBack;
         private static volatile bool heldBackFailedOnce; // a second 401 for it means the token isn't the problem
 
-        private static void SendLoop(Session session, ConnectionFlag connection, Action<string> write)
+        private static void SendLoop(Session session, Connection connection)
         {
             var sent = new Queue<DateTime>();
             DateTime lastValidated = DateTime.UtcNow;
@@ -757,7 +755,7 @@ namespace TwitchConnector
                     }
                     if (state == BotState.Connected && sent.Count < RateLimitCount && (pending != null || outgoing.TryDequeue(out pending)))
                     {
-                        if (!SendOne(session, connection, write, pending))
+                        if (!SendOne(session, connection, pending))
                         {
                             pending = null; // held back for the next connection
                             return;
@@ -802,18 +800,17 @@ namespace TwitchConnector
 
         /// <summary>
         /// Posts one message: as an announcement if it asks to be one and the bot may (else, or if Twitch refuses it,
-        /// as an ordinary chat message), then over IRC or Helix as the settings say. False when it's held back for the
-        /// next connection.
+        /// as an ordinary chat message through the session's chat sender). False when it's held back for the next connection.
         /// </summary>
-        private static bool SendOne(Session session, ConnectionFlag connection, Action<string> write, Outgoing message)
+        private static bool SendOne(Session session, Connection connection, Outgoing message)
         {
             if (message.announce && session.CanAnnounce)
             {
-                switch (SendViaHelix(session, connection, message, announce: true, out string problem))
+                switch (Announcements.Send(session, connection, message, out string problem))
                 {
-                    case HelixOutcome.Sent:
+                    case SendOutcome.Sent:
                         return true;
-                    case HelixOutcome.HeldBack:
+                    case SendOutcome.HeldBack:
                         return false;
                     default: // Refused, e.g. the bot isn't a moderator here: stop trying for this session
                         session.announcementsRefused = true;
@@ -824,64 +821,16 @@ namespace TwitchConnector
                         break;
                 }
             }
-            if (!session.helix)
+            switch (session.chat.Send(session, connection, message, out string refused))
             {
-                write("PRIVMSG #" + session.channel + " :" + message.text);
-                return true;
-            }
-            switch (SendViaHelix(session, connection, message, announce: false, out string refused))
-            {
-                case HelixOutcome.HeldBack:
+                case SendOutcome.HeldBack:
                     return false;
-                case HelixOutcome.Refused:
+                case SendOutcome.Refused:
                     LastNotice = refused;
                     return true;
                 default:
                     return true;
             }
-        }
-
-        private enum HelixOutcome { Sent, Refused, HeldBack }
-
-        /// <summary>
-        /// Posts one message through Helix, retrying while Twitch asks to wait. HeldBack when the token stopped
-        /// working (so this closes the connection, and the reconnect refreshes the token and sends it), or the
-        /// connection went down meanwhile. Refused, with why in <paramref name="problem"/>, when Twitch won't take it.
-        /// </summary>
-        private static HelixOutcome SendViaHelix(Session session, ConnectionFlag connection, Outgoing message, bool announce, out string problem)
-        {
-            problem = null;
-            while (!session.stopped && !connection.closed)
-            {
-                TwitchHelix.SendResult result = TwitchHelix.Send(session.access, session.clientId, session.broadcasterId, session.userId,
-                    message.text, announce, out problem);
-                switch (result)
-                {
-                    case TwitchHelix.SendResult.Sent:
-                        heldBackFailedOnce = false;
-                        return HelixOutcome.Sent;
-                    case TwitchHelix.SendResult.Dropped:
-                        heldBackFailedOnce = false;
-                        return HelixOutcome.Refused;
-                    case TwitchHelix.SendResult.Unauthorized when !heldBackFailedOnce:
-                        heldBack = message;
-                        heldBackFailedOnce = true;
-                        session.access = null; // the reconnect validates, and refreshes or expires the login
-                        try { session.tcp?.Close(); } catch { }
-                        return HelixOutcome.HeldBack;
-                    case TwitchHelix.SendResult.Unauthorized:
-                        heldBackFailedOnce = false;
-                        return HelixOutcome.Refused; // refused even with a fresh token: give up on this one
-                    default: // RetryLater
-                        LastNotice = problem;
-                        for (int waited = 0; waited < 5000 && !session.stopped && !connection.closed; waited += 250)
-                            Thread.Sleep(250);
-                        break;
-                }
-            }
-            if (!session.stopped)
-                heldBack = message; // the connection went down while retrying
-            return HelixOutcome.HeldBack;
         }
 
         /// <summary>A PRIVMSG (chat message) or USERNOTICE line, for the main thread.</summary>
