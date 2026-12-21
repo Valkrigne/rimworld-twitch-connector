@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Dubs Performance Analyzer profiles: its Modder tab gets one entry per element below. Only main-thread methods are
+  listed: the connection's own threads (reading, sending, token checks) aren't profiled.
+  No comments inside <Analyzer>: Dubs reads every node in it as an entry or a method name.
+-->
+<Analyzer>
+  <TwitchConnector_ChatDispatch>
+    <Methods>
+      <li>TwitchConnector.TwitchConnectorUpdater:Update</li>
+      <li>TwitchConnector.TwitchConnectorMod:SaveRefreshedTokens</li>
+      <li>TwitchConnector.TwitchChat:GameStarted</li>
+      <li>TwitchConnector.TwitchChat:DispatchIncoming</li>
+      <li>TwitchConnector.TwitchChat:Raise</li>
+      <li>TwitchConnector.ChatSubscription:Matches</li>
+    </Methods>
+  </TwitchConnector_ChatDispatch>
+  <TwitchConnector_Sending>
+    <Methods>
+      <li>TwitchConnector.TwitchChat:Queue</li>
+    </Methods>
+  </TwitchConnector_Sending>
+  <TwitchConnector_UI>
+    <Types>
+      <li>TwitchConnector.TwitchStatusReadout</li>
+    </Types>
+    <Methods>
+      <li>TwitchConnector.TwitchConnectorMod:DoSettingsWindowContents</li>
+    </Methods>
+  </TwitchConnector_UI>
+</Analyzer>
