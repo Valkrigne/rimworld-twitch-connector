@@ -78,7 +78,7 @@ Targets .NET Framework 4.7.2 and references RimWorld's own DLLs. Tell the build 
 
 Then run `dotnet build -c Release` from `Source/`. It builds `TwitchConnector.dll` and `Valkrigne.StatusReadout.dll` into `1.6/Assemblies/`, which `loadFolders.xml` loads for both 1.6 and 1.7.
 
-To bake in a client ID, set `TwitchAuth.BakedClientId` in `Source/TwitchAuth.cs`. A public app's client ID isn't a secret.
+To bake in a client ID, set `TwitchAuth.BakedClientId` in `Source/Api/TwitchAuth.cs`. A public app's client ID isn't a secret.
 
 - Supports RimWorld 1.6 and 1.7
 - Requires [Harmony](https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077)

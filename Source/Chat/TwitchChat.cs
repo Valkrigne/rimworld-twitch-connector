@@ -11,100 +11,6 @@ using Verse;
 
 namespace TwitchConnector
 {
-    /// <summary>How the connection logs in to Twitch chat.</summary>
-    public enum ConnectionMode
-    {
-        ReadOnly,      // anonymous: reads chat, can't post; no account needed
-        Authenticated, // as a bot account: reads and posts
-        AuthenticatedWithAnnouncements, // as a bot account that may also post announcements (TwitchChat.Announce)
-    }
-
-    public static class ConnectionModes
-    {
-        /// <summary>
-        /// A mode that logs in as a bot account and can post (any but read-only), so callers needn't list each one:
-        /// <c>TwitchChat.Mode.IsBotAccount()</c>. To know whether a message can be sent right now, use <see cref="TwitchChat.CanSend"/>.
-        /// </summary>
-        public static bool IsBotAccount(this ConnectionMode mode) => mode != ConnectionMode.ReadOnly;
-    }
-
-    public enum BotState
-    {
-        Off,          // disabled in the settings
-        NotLoggedIn,  // no bot account (or no channel) set up
-        Connecting,
-        Connected,
-        Reconnecting, // lost the connection; retrying by itself
-        LoginExpired, // Twitch rejected the token and it couldn't be refreshed: log in again
-    }
-
-    /// <summary>A chat message from the channel. Tags are Twitch's IRC tags (badges, bits, color, ...).</summary>
-    public class ChatMessage
-    {
-        public string login;
-        public string displayName;
-        public string text;
-        public string color; // "#RRGGBB", or empty
-        public IReadOnlyDictionary<string, string> tags;
-
-        /// <summary>Whether the chatter shows this badge, e.g. "moderator", "subscriber" or "bot-badge" (a chat bot).</summary>
-        public bool HasBadge(string badge) => BadgeVersion("badges", badge) != null;
-
-        /// <summary>
-        /// A bot account: Twitch's Chat Bot badge ("bot-badge"), as Nightbot shows. A bot without the badge can't be
-        /// told apart from a person.
-        /// </summary>
-        public bool IsBot => HasBadge("bot-badge");
-
-        /// <summary>The channel's broadcaster.</summary>
-        public bool IsBroadcaster => HasBadge("broadcaster");
-
-        /// <summary>A moderator of the channel (not the broadcaster, unless they're also given the badge).</summary>
-        public bool IsModerator => Tag("mod") == "1" || HasBadge("moderator");
-
-        public bool IsVip => Tag("vip") == "1" || HasBadge("vip");
-
-        /// <summary>Subscribed to the channel, including founders (whose founder badge replaces the subscriber badge).</summary>
-        public bool IsSubscriber => Tag("subscriber") == "1" || HasBadge("subscriber") || HasBadge("founder");
-
-        /// <summary>How many months they've been subscribed (from the badge-info tag), or 0.</summary>
-        public int SubMonths =>
-            int.TryParse(BadgeVersion("badge-info", "subscriber") ?? BadgeVersion("badge-info", "founder"), out int months) ? months : 0;
-
-        /// <summary>
-        /// Best guess at the sub tier: 0 when not subscribed, else 1, 2 or 3. Read from the subscriber badge's version
-        /// (2xxx is Tier 2, 3xxx is Tier 3), which Twitch doesn't document. Prime counts as 1, and so does a founder,
-        /// whose badge doesn't tell. For the exact tier, use a sub event's msg-param-sub-plan (UserNoticeReceived).
-        /// </summary>
-        public int SubTier
-        {
-            get
-            {
-                if (!IsSubscriber)
-                    return 0;
-                int.TryParse(BadgeVersion("badges", "subscriber"), out int version);
-                return version >= 3000 ? 3 : version >= 2000 ? 2 : 1;
-            }
-        }
-
-        private string Tag(string key) => tags != null && tags.TryGetValue(key, out string value) ? value : null;
-
-        /// <summary>The version of a badge in a "name/version,name/version" tag (badges, badge-info), or null if it's not there.</summary>
-        private string BadgeVersion(string tag, string badge)
-        {
-            string list = Tag(tag);
-            if (string.IsNullOrEmpty(list))
-                return null;
-            foreach (string entry in list.Split(','))
-            {
-                int slash = entry.IndexOf('/');
-                if (string.Equals(slash < 0 ? entry : entry.Substring(0, slash), badge, StringComparison.OrdinalIgnoreCase))
-                    return slash < 0 ? "" : entry.Substring(slash + 1);
-            }
-            return null;
-        }
-    }
-
     /// <summary>
     /// The connection to Twitch chat, set up in Twitch Connector's mod settings, and the API other mods use.
     /// <code>
@@ -529,7 +435,8 @@ namespace TwitchConnector
         {
             List<ChatSubscription> snapshot = null;
             int snapshotVersion = 0;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
+            long stopAt = budgetMs == int.MaxValue ? long.MaxValue // no budget; else in Stopwatch ticks, without allocating a timer each frame
+                : System.Diagnostics.Stopwatch.GetTimestamp() + budgetMs * System.Diagnostics.Stopwatch.Frequency / 1000;
             while (true)
             {
                 Incoming next;
@@ -565,7 +472,7 @@ namespace TwitchConnector
                         catch (Exception e) { Log.Error("[Twitch Connector] A chat subscription handler threw: " + e); }
                     }
                 }
-                if (clock.ElapsedMilliseconds >= budgetMs)
+                if (System.Diagnostics.Stopwatch.GetTimestamp() >= stopAt)
                     return;
             }
         }
@@ -1031,76 +938,6 @@ namespace TwitchConnector
                 }
             }
             return sb.ToString();
-        }
-    }
-
-    /// <summary>
-    /// Which chat messages a <see cref="TwitchChat.Subscribe"/> handler gets. An empty or null list doesn't restrict;
-    /// with both set, a message must contain a keyword AND come from a listed user.
-    /// <see cref="IgnoreBots"/> (on by default, also with no filter) leaves out chatters with Twitch's bot badge whatever the lists say.
-    /// </summary>
-    public sealed class ChatFilter
-    {
-        /// <summary>The message text contains any of these, ignoring case (also inside longer words).</summary>
-        public IEnumerable<string> Keywords;
-        /// <summary>The chatter's login is one of these, ignoring case; a leading "@" or "#" is ignored.</summary>
-        public IEnumerable<string> Users;
-        /// <summary>Leave out messages from bot accounts (<see cref="ChatMessage.IsBot"/>: Twitch's Chat Bot badge, "bot-badge"). On by default.</summary>
-        public bool IgnoreBots = true;
-        /// <summary>
-        /// Leave out the backlog: chat that arrived before the running game started (at the main menu, or while it
-        /// loaded), which is otherwise handed over once it runs. Off by default.
-        /// </summary>
-        public bool SkipBacklog;
-    }
-
-    /// <summary>A <see cref="TwitchChat.Subscribe"/> handler; dispose to stop it.</summary>
-    public sealed class ChatSubscription : IDisposable
-    {
-        internal readonly Action<ChatMessage> handler;
-        private readonly string[] keywords; // null: any
-        private readonly HashSet<string> users; // null: any
-        private readonly bool ignoreBots;
-        private volatile bool disposed;
-
-        /// <summary>Copied from <see cref="ChatFilter.SkipBacklog"/>.</summary>
-        internal bool SkipsBacklog { get; }
-
-        internal ChatSubscription(Action<ChatMessage> handler, ChatFilter filter)
-        {
-            this.handler = handler;
-            string[] words = filter?.Keywords?.Where(k => !string.IsNullOrEmpty(k)).ToArray();
-            keywords = words != null && words.Length > 0 ? words : null;
-            var logins = filter?.Users?.Select(u => (u ?? "").Trim().TrimStart('@', '#')).Where(u => u.Length > 0).ToList();
-            users = logins != null && logins.Count > 0 ? new HashSet<string>(logins, StringComparer.OrdinalIgnoreCase) : null;
-            ignoreBots = filter?.IgnoreBots ?? true;
-            SkipsBacklog = filter?.SkipBacklog ?? false;
-        }
-
-        public bool Disposed => disposed;
-
-        internal bool Matches(ChatMessage message)
-        {
-            if (users != null && !users.Contains(message.login))
-                return false;
-            if (ignoreBots && message.IsBot)
-                return false;
-            if (keywords == null)
-                return true;
-            if (message.text == null)
-                return false;
-            foreach (string keyword in keywords)
-                if (message.text.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
-                    return true;
-            return false;
-        }
-
-        public void Dispose()
-        {
-            if (disposed)
-                return;
-            disposed = true;
-            TwitchChat.Unsubscribe(this);
         }
     }
 }

@@ -27,6 +27,17 @@ namespace TwitchConnector.Tests
         }
 
         [Fact]
+        public void ChangedBadges_AreReadAgain()
+        {
+            ChatMessage message = Badges("subscriber/0");
+            Assert.True(message.IsSubscriber);
+            Assert.False(message.IsModerator);
+            message.tags = new Dictionary<string, string> { ["badges"] = "moderator/1" };
+            Assert.True(message.IsModerator);
+            Assert.False(message.HasBadge("subscriber"));
+        }
+
+        [Fact]
         public void NoTags_NoBadges()
         {
             var message = new ChatMessage { login = "x" };
