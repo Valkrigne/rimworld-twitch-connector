@@ -55,7 +55,7 @@ TwitchChat.UserNoticeReceived += notice =>
 
 - The connection runs on background threads. `MessageReceived`, `UserNoticeReceived` and subscription handlers are always called on **the main thread**, **only while a game is running**, in the order Twitch sent them. A message usually arrives on the next frame.
 - Chat and notices are interleaved in arrival order.
-- Outside a game (main menu, loading), messages wait in a queue, and are handed over once the game runs. A subscription with `ChatFilter.SkipBacklog` doesn't get them. Ordinary chat is trimmed to the newest 500 messages. Notices and cheers (chat messages with a `bits` tag) are kept, up to 10,000 items in all, so subs and bits aren't lost while the player is at the menu.
+- Outside a game (main menu, loading), messages wait in a queue, and are handed over once the game runs. A subscription with `ChatFilter.SkipBacklog` doesn't get them. Ordinary chat is trimmed to the newest 500 messages by default; players can set this from 50 to 1000 in the settings ("Waiting messages kept"). Notices and cheers (chat messages with a `bits` tag) are kept, up to 10,000 items in all, so subs and bits aren't lost while the player is at the menu.
 - A handler that throws is logged, and the other handlers still run.
 - Handlers can subscribe and unsubscribe from inside a handler.
 

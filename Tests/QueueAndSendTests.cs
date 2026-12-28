@@ -31,6 +31,7 @@ namespace TwitchConnector.Tests
                 item.Dispose();
             TwitchChat.Stop();
             TwitchChat.DispatchIncoming(); // nothing left for the next test
+            TwitchChat.SetMaxIncoming(TwitchChat.DefaultMaxIncoming);
         }
 
         private void OnMessage(ChatMessage m) => received.Add("chat:" + m.text);
@@ -238,6 +239,66 @@ namespace TwitchConnector.Tests
             Assert.Equal(500, received.Count);
             Assert.Equal("chat:m100", received[0]);
             Assert.Equal("chat:m599", received.Last());
+        }
+
+        [Fact]
+        public void QueueSize_IsASetting()
+        {
+            TwitchChat.SetMaxIncoming(100);
+            for (int i = 0; i < 150; i++)
+                TwitchChat.Enqueue(Chat("m" + i), notice: false);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(100, received.Count);
+            Assert.Equal("chat:m50", received[0]);
+            Assert.Equal("chat:m149", received.Last());
+        }
+
+        [Fact]
+        public void LoweringTheQueueSize_TrimsWhatsWaiting_KeepingNotices()
+        {
+            TwitchChat.Enqueue(Chat("sub"), notice: true);
+            for (int i = 0; i < 299; i++)
+                TwitchChat.Enqueue(Chat("m" + i), notice: false);
+            TwitchChat.SetMaxIncoming(50);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(50, received.Count);
+            Assert.Equal(new[] { "notice:sub", "chat:m250" }, received.Take(2));
+            Assert.Equal("chat:m298", received.Last());
+        }
+
+        [Theory]
+        [InlineData(10, 50)]
+        [InlineData(5000, 1000)]
+        public void QueueSize_IsClamped(int setting, int expected)
+        {
+            TwitchChat.SetMaxIncoming(setting);
+            for (int i = 0; i < 1200; i++)
+                TwitchChat.Enqueue(Chat("m" + i), notice: false);
+            TwitchChat.DispatchIncoming();
+            Assert.Equal(expected, received.Count);
+        }
+
+        [Fact]
+        public void Dispatch_StopsAfterMaxMessages()
+        {
+            for (int i = 0; i < 25; i++)
+                TwitchChat.Enqueue(Chat("m" + i), notice: false);
+            TwitchChat.DispatchIncoming(maxMessages: 10);
+            Assert.Equal(10, received.Count);
+            TwitchChat.DispatchIncoming(maxMessages: 10);
+            Assert.Equal(20, received.Count);
+            TwitchChat.DispatchIncoming(maxMessages: 10);
+            Assert.Equal(25, received.Count);
+            Assert.Equal("chat:m24", received.Last());
+        }
+
+        [Fact]
+        public void Dispatch_WithNoMessageLimit_HandsOutEverything()
+        {
+            for (int i = 0; i < 25; i++)
+                TwitchChat.Enqueue(Chat("m" + i), notice: false);
+            TwitchChat.DispatchIncoming(maxMessages: 0);
+            Assert.Equal(25, received.Count);
         }
 
         [Fact]

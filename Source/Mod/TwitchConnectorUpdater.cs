@@ -32,7 +32,7 @@ namespace TwitchConnector
                         dispatchingFor = Current.Game;
                         TwitchChat.GameStarted();
                     }
-                    TwitchChat.DispatchIncoming(DispatchBudgetMs); // a big backlog goes out over several frames
+                    TwitchChat.DispatchIncoming(DispatchBudgetMs, TwitchConnectorMod.Settings.maxPerFrame); // a big backlog goes out over several frames
                 }
             }
             catch (System.Exception e)

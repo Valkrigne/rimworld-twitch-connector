@@ -38,6 +38,14 @@
   <TwitchConnector_SectionConnection>Connection</TwitchConnector_SectionConnection>
   <TwitchConnector_NeedsBotMode>Needs bot account mode</TwitchConnector_NeedsBotMode>
   <TwitchConnector_SectionDebug>Debug</TwitchConnector_SectionDebug>
+
+  <TwitchConnector_SectionIncoming>Incoming chat</TwitchConnector_SectionIncoming>
+  <TwitchConnector_QueueSize>Waiting messages kept: {0}</TwitchConnector_QueueSize>
+  <TwitchConnector_QueueSizeTip>How many chat messages can wait to be handed to mods, e.g. while you're at the main menu. Past this, the oldest chat messages are dropped. Subs, gifts and cheers are always kept.</TwitchConnector_QueueSizeTip>
+  <TwitchConnector_PerFrame>Messages handled per frame: {0}</TwitchConnector_PerFrame>
+  <TwitchConnector_PerFrameTip>The most chat messages handed to mods in one frame. A lower number spreads a burst of chat over more frames. "No limit" hands over as many as fit in a few milliseconds each frame.</TwitchConnector_PerFrameTip>
+  <TwitchConnector_NoLimit>no limit</TwitchConnector_NoLimit>
+
   <TwitchConnector_StatusLabel>Status</TwitchConnector_StatusLabel>
   <TwitchConnector_MessagesLabel>Messages</TwitchConnector_MessagesLabel>
   <TwitchConnector_LastNoticeLabel>Last notice from Twitch</TwitchConnector_LastNoticeLabel>

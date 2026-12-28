@@ -27,14 +27,32 @@ namespace TwitchConnector
     {
         private const string Host = "irc.chat.twitch.tv";
         private const int Port = 6697;
+
+        // Message Variables
+
+        // Twitch only permits 500 char so cap it at that, mostly as a guard
         private const int MaxMessageLength = 500;
+
+        // Max to queue for sending at once
         private const int MaxQueued = 100;
-        private const int MaxIncoming = 500;    // outside a game, older ordinary chat messages are dropped past this
-        private const int MaxKept = 10000;      // ...and anything at all past this (notices and cheers included)
+        
+
+        // Max incoming chat messages (ie not cheers/subs etc) to store in mem at any one time
+        public const int DefaultMaxIncoming = 500;
+        public const int MinMaxIncoming = 50;
+        public const int MaxMaxIncoming = 1000;
+
+        private static volatile int maxIncoming = DefaultMaxIncoming;
+
+        // Max of any type to store, more so we dont miss bits/subs, Twitch caps gift bombs at 1000 atm
+        private const int MaxKept = 10000;
         // Twitch allows a normal (non-moderator) account 20 messages per 30 seconds in a channel.
+
+        // API Rate limiting
         private const int RateLimitCount = 20;
         private static readonly TimeSpan RateLimitWindow = TimeSpan.FromSeconds(30);
         // Twitch asks apps to validate tokens at least hourly.
+
         private static readonly TimeSpan ValidateEvery = TimeSpan.FromHours(1);
 
         private static volatile BotState state = BotState.Off;
@@ -428,11 +446,13 @@ namespace TwitchConnector
         /// <summary>
         /// Raises <see cref="MessageReceived"/> and matching subscriptions for queued chat messages, and
         /// <see cref="UserNoticeReceived"/> for notices, in arrival order. Stops once <paramref name="budgetMs"/> has
-        /// passed (after at least one message), leaving the rest for the next call, so a big backlog can't freeze a
+        /// passed, or after <paramref name="maxMessages"/> messages when that's above 0 (the per-frame setting),
+        /// always after at least one message. The rest waits for the next call, so a big backlog can't freeze a
         /// frame. Main thread only.
         /// </summary>
-        internal static void DispatchIncoming(int budgetMs = int.MaxValue)
+        internal static void DispatchIncoming(int budgetMs = int.MaxValue, int maxMessages = 0)
         {
+            int handed = 0;
             List<ChatSubscription> snapshot = null;
             int snapshotVersion = 0;
             long stopAt = budgetMs == int.MaxValue ? long.MaxValue // no budget; else in Stopwatch ticks, without allocating a timer each frame
@@ -472,7 +492,7 @@ namespace TwitchConnector
                         catch (Exception e) { Log.Error("[Twitch Connector] A chat subscription handler threw: " + e); }
                     }
                 }
-                if (System.Diagnostics.Stopwatch.GetTimestamp() >= stopAt)
+                if (++handed == maxMessages || System.Diagnostics.Stopwatch.GetTimestamp() >= stopAt)
                     return;
             }
         }
@@ -841,18 +861,33 @@ namespace TwitchConnector
         }
 
         /// <summary>
-        /// Nobody drains the queue outside a game. Past <see cref="MaxIncoming"/> the oldest ordinary chat message goes;
+        /// Nobody drains the queue outside a game. Past <see cref="maxIncoming"/> the oldest ordinary chat messages go;
         /// notices and cheers stay (so subs and bits aren't lost at the main menu) up to <see cref="MaxKept"/>. Locked.
+        /// Usually drops one message at most; more only right after the limit was lowered.
         /// </summary>
         private static void Trim()
         {
-            int count = ordinary.Count + kept.Count;
-            if (count <= MaxIncoming)
-                return;
-            if (ordinary.Count > 0)
-                ordinary.Dequeue();
-            else if (count > MaxKept)
-                kept.Dequeue();
+            int limit = maxIncoming;
+            while (ordinary.Count + kept.Count > limit)
+            {
+                if (ordinary.Count > 0)
+                    ordinary.Dequeue();
+                else if (kept.Count > MaxKept)
+                    kept.Dequeue();
+                else
+                    return;
+            }
+        }
+
+        /// <summary>
+        /// How many chat messages may wait (the queue size setting), clamped to <see cref="MinMaxIncoming"/>..<see
+        /// cref="MaxMaxIncoming"/>. A lower limit trims what's waiting straight away.
+        /// </summary>
+        internal static void SetMaxIncoming(int value)
+        {
+            maxIncoming = Math.Max(MinMaxIncoming, Math.Min(MaxMaxIncoming, value));
+            lock (incomingLock)
+                Trim();
         }
 
         // ---- IRC parsing ----

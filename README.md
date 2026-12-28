@@ -53,7 +53,7 @@ sub.Dispose(); // stop
 - `Mode` (`ReadOnly`, `Authenticated`, `AuthenticatedWithAnnouncements`; `Mode.IsBotAccount()` is true for both bot account modes), `CanSend`, `CanAnnounce`, `IsConnected`, `State` (`Off`, `NotLoggedIn`, `Connecting`, `Connected`, `Reconnecting`, `LoginExpired`), `Status`, `Channel`, `BotLogin` (null in read-only mode), `LastNotice`.
 - `UserNoticeReceived` gets Twitch's USERNOTICE events (subs, resubs, gift subs, raids, announcements, ...) as `ChatMessage`s: `login`/`displayName`/`color` are the user's, `text` their message (or empty), `tags["msg-id"]` the kind of event and the `msg-param-*` tags its details. Works in read-only mode.
 - `Drops` and `Connects` count unexpected drops of an established connection and joins of the channel; compare with values you saw earlier to tell when it went down and came back.
-- `MessageReceived`, `UserNoticeReceived` and subscriptions are called on the main thread while a game is running, in arrival order. Outside a game, ordinary chat is trimmed to the newest 500 messages; notices and cheers (messages with a `bits` tag) are kept until a game is running. A handler that throws is logged and doesn't stop the others.
+- `MessageReceived`, `UserNoticeReceived` and subscriptions are called on the main thread while a game is running, in arrival order. Outside a game, ordinary chat is trimmed to the newest 500 messages (50–1000 in the settings); notices and cheers (messages with a `bits` tag) are kept until a game is running. A handler that throws is logged and doesn't stop the others.
 
 ## Status readout (reusable)
 

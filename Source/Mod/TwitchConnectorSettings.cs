@@ -19,6 +19,10 @@ namespace TwitchConnector
         public string accessToken = "";
         public string refreshToken = "";
         public string botLogin = "";
+        public int maxIncoming = TwitchChat.DefaultMaxIncoming; // waiting chat messages kept (TwitchChat.SetMaxIncoming)
+        public int maxPerFrame;                                  // chat messages handed to mods per frame; 0: no limit
+
+        public const int MaxPerFrameLimit = 100;
 
         public bool LoggedIn => !accessToken.NullOrEmpty();
 
@@ -30,6 +34,13 @@ namespace TwitchConnector
             Scribe_Values.Look(ref clientId, "clientId", "");
             ExposeTokens();
             Scribe_Values.Look(ref botLogin, "botLogin", "");
+            Scribe_Values.Look(ref maxIncoming, "maxIncoming", TwitchChat.DefaultMaxIncoming);
+            Scribe_Values.Look(ref maxPerFrame, "maxPerFrame");
+            if (Scribe.mode == LoadSaveMode.LoadingVars) // a hand-edited file
+            {
+                maxIncoming = Math.Max(TwitchChat.MinMaxIncoming, Math.Min(TwitchChat.MaxMaxIncoming, maxIncoming));
+                maxPerFrame = Math.Max(0, Math.Min(MaxPerFrameLimit, maxPerFrame));
+            }
         }
 
         private void ExposeTokens()

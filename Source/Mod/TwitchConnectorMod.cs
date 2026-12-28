@@ -26,6 +26,7 @@ namespace TwitchConnector
         public TwitchConnectorMod(ModContentPack content) : base(content)
         {
             Settings = GetSettings<TwitchConnectorSettings>();
+            TwitchChat.SetMaxIncoming(Settings.maxIncoming);
             ApplyConnection();
             TwitchStatusReadout.Register();
             LongEventHandler.ExecuteWhenFinished(TwitchConnectorUpdater.Create); // main thread, once loading is done
@@ -145,6 +146,8 @@ namespace TwitchConnector
             if (Widgets.ButtonText(FormRow(list, ""), "TwitchConnector_Reconnect".Translate()))
                 ApplyConnection();
 
+            DoIncomingLimits(list);
+
             Section(list, "TwitchConnector_SectionDebug");
             SetDisabled(!bot);
             Rect test = FormRow(list, "TwitchConnector_SendTest".Translate(), bot ? null : "TwitchConnector_NeedsBotMode".Translate().ToString());
@@ -163,6 +166,24 @@ namespace TwitchConnector
             settingsHeight = list.CurHeight;
             list.End();
             Widgets.EndScrollView();
+        }
+
+        /// <summary>How much waiting chat is kept, and how much is handed to mods each frame.</summary>
+        private static void DoIncomingLimits(Listing_Standard list)
+        {
+            Section(list, "TwitchConnector_SectionIncoming");
+            Rect queue = FormRow(list, "TwitchConnector_QueueSize".Translate(Settings.maxIncoming), "TwitchConnector_QueueSizeTip".Translate());
+            int size = Mathf.RoundToInt(Widgets.HorizontalSlider(queue, Settings.maxIncoming,
+                TwitchChat.MinMaxIncoming, TwitchChat.MaxMaxIncoming, middleAlignment: true) / 50f) * 50; // steps of 50
+            if (size != Settings.maxIncoming)
+            {
+                Settings.maxIncoming = size;
+                TwitchChat.SetMaxIncoming(size); // applies at once; saved with the other settings when the window closes
+            }
+            string perFrame = Settings.maxPerFrame == 0 ? "TwitchConnector_NoLimit".Translate().ToString() : Settings.maxPerFrame.ToString();
+            Rect frame = FormRow(list, "TwitchConnector_PerFrame".Translate(perFrame), "TwitchConnector_PerFrameTip".Translate());
+            Settings.maxPerFrame = Mathf.RoundToInt(Widgets.HorizontalSlider(frame, Settings.maxPerFrame,
+                0f, TwitchConnectorSettings.MaxPerFrameLimit, middleAlignment: true));
         }
 
         // ---- Form layout: labels on the left, every control in one column (as in Twitch Colonists' settings) ----
